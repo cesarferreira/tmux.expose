@@ -239,8 +239,12 @@ fn render_rename_prompt(
     // Borders, padding, and one column for the cursor. A longer name scrolls
     // so the end being typed stays visible.
     let max_input_width = area.width.saturating_sub(5) as usize;
-    let hidden = prompt.input.chars().count().saturating_sub(max_input_width);
-    let input: String = prompt.input.chars().skip(hidden).collect();
+    let mut input = prompt.input.as_str();
+    while Span::raw(input).width() > max_input_width {
+        let mut chars = input.chars();
+        chars.next();
+        input = chars.as_str();
+    }
 
     let lines = vec![
         Line::from(vec![
@@ -649,8 +653,13 @@ fn truncate(value: &str, max_width: usize) -> String {
     }
 
     let mut output = String::new();
-    for ch in value.chars().take(max_width) {
+    for ch in value.chars() {
         output.push(ch);
+        // Terminal columns, not characters: CJK and emoji take two.
+        if Span::raw(output.as_str()).width() > max_width {
+            output.pop();
+            break;
+        }
     }
     output
 }
@@ -1136,6 +1145,28 @@ mod tests {
 
         assert!(text.contains("Rename one"));
         assert!(text.contains("-the-end"));
+    }
+
+    #[test]
+    fn rename_prompt_keeps_the_end_of_a_double_width_name_visible() {
+        let mut app = App::new(vec![test_session("one")], None);
+        app.request_rename();
+        app.rename_prompt.as_mut().unwrap().input = format!("{}-the-end", "界".repeat(25));
+
+        let text = rendered_text(&app, 40, 12);
+
+        assert!(text.contains("-the-end"));
+    }
+
+    #[test]
+    fn kill_prompt_keeps_the_window_count_beside_a_double_width_name() {
+        let mut app = App::new(
+            vec![test_session(&"界".repeat(40)), test_session("blog")],
+            None,
+        );
+        app.request_kill();
+
+        assert!(rendered_text(&app, 40, 12).contains("· 1 window"));
     }
 
     #[test]

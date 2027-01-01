@@ -12,7 +12,20 @@ socket="tmux-expose-test-$$"
 t() {
   env -u TMUX -u TMUX_PANE tmux -L "${socket}" -f /dev/null "$@"
 }
-trap 't kill-server 2>/dev/null || true' EXIT
+
+# A second private server, for running the picker from outside tmux. TMUX_TMPDIR
+# keeps its "default" socket away from the real one.
+outside_dir="$(mktemp -d)"
+outside() {
+  env -u TMUX -u TMUX_PANE TMUX_TMPDIR="${outside_dir}" tmux -f /dev/null "$@"
+}
+
+cleanup() {
+  t kill-server 2>/dev/null || true
+  outside kill-server 2>/dev/null || true
+  rm -rf "${outside_dir:?}"
+}
+trap cleanup EXIT
 
 fail() {
   printf 'FAILED: %s\n\nScreen:\n' "$1" >&2
@@ -113,4 +126,23 @@ press q
 type_text 'echo exit=$?'
 press Enter
 wait_for_screen 'exit=0'
+
+# Outside tmux, the other session can vanish after the last refresh. A refresh
+# interval this long guarantees the picker's own list is stale.
+outside new-session -d -s one sh
+outside new-session -d -s two sh
+current="$(outside display-message -p '#S')"
+target="$([[ "${current}" == one ]] && echo two || echo one)"
+type_text "clear; env -u TMUX -u TMUX_PANE TMUX_TMPDIR='${outside_dir}' '${binary}' --columns 1 --refresh-interval 600000"
+press Enter
+wait_for_screen 'type to filter'
+type_text "${target}"
+wait_for_screen "Search: ${target}"
+press C-x
+wait_for_screen "${target} · 1 window"
+outside kill-session -t "=${current}"
+press y
+wait_for_screen "Can't kill the only session"
+[[ "$(outside list-sessions -F '#{session_name}')" == "${target}" ]] || fail "killed the last session"
+press C-c
 printf 'session actions: ok\n'

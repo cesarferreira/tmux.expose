@@ -287,7 +287,7 @@ fn main() -> Result<()> {
 
         let mut refresh_now = false;
         if let Some(session_id) = app.confirmed_kill.take() {
-            if let Err(error) = tmux::kill_session(&session_id) {
+            if let Err(error) = kill_unless_only_session(&session_id) {
                 app.notice = Some(error.to_string());
             }
             refresh_now = true;
@@ -354,6 +354,16 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Asks tmux for the session count right before killing: the picker's own list
+/// can be a refresh interval out of date, and killing the last session would
+/// take the whole server down.
+fn kill_unless_only_session(session_id: &str) -> Result<()> {
+    if tmux::list_sessions_without_previews()?.len() <= 1 {
+        bail!("Can't kill the only session");
+    }
+    tmux::kill_session(session_id)
 }
 
 fn current_columns(
