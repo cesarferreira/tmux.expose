@@ -223,6 +223,7 @@ fn main() -> Result<()> {
         }
     };
     app.vim_keys = cli.vim;
+    app.current_session_id = current_session_id.clone();
 
     let mut colors = ui::CardColors::default();
     if let Some(color) = cli.selected_color {
@@ -283,7 +284,15 @@ fn main() -> Result<()> {
             }
         }
 
-        if event::poll(Duration::from_millis(50))? {
+        let mut refresh_now = false;
+        if let Some(session_id) = app.confirmed_kill.take() {
+            if let Err(error) = tmux::kill_session(&session_id) {
+                app.notice = Some(error.to_string());
+            }
+            refresh_now = true;
+        }
+
+        if !refresh_now && event::poll(Duration::from_millis(50))? {
             match event::read()? {
                 Event::Key(key)
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
@@ -311,7 +320,7 @@ fn main() -> Result<()> {
             }
         }
 
-        if last_refresh.elapsed() >= refresh_interval {
+        if refresh_now || last_refresh.elapsed() >= refresh_interval {
             match tmux::list_sessions_skipping_preview_for(current_session_id.as_deref()) {
                 Ok(mut sessions) => {
                     if agent_sort {

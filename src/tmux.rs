@@ -150,6 +150,19 @@ pub fn switch_client_for(client: Option<&str>, session_target: &str) -> Result<(
     Ok(())
 }
 
+pub fn kill_session(session_target: &str) -> Result<()> {
+    let output = Command::new("tmux")
+        .args(["kill-session", "-t", session_target])
+        .output()
+        .with_context(|| format!("failed to kill tmux session '{session_target}'"))?;
+
+    if !output.status.success() {
+        return Err(tmux_error("tmux kill-session failed", &output.stderr));
+    }
+
+    Ok(())
+}
+
 pub fn display_message(client: Option<&str>, message: &str) -> Result<()> {
     let mut args = vec!["display-message"];
     if let Some(client) = client {

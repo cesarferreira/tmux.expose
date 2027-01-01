@@ -54,16 +54,31 @@ pub fn handle_key_with_toggle(
         return;
     }
 
+    app.notice = None;
+
     if toggle_key.is_some_and(|toggle_key| toggle_key.matches(key)) {
         // A typeable toggle key — e.g. `e`/`E` from a `prefix + e` binding — must
         // stay usable as filter input while searching, so only close on it when a
         // query is not being entered. A modified toggle (e.g. M-e) can't be typed
-        // into the filter, so it still closes from anywhere.
-        let typeable_during_search = app.is_searching() && is_typeable_filter_key(key);
-        if !typeable_during_search {
+        // into the filter, so it still closes from anywhere. The kill dialog also
+        // needs plain keys: a `y` or `n` toggle must answer it, not quit.
+        let claimed_by_input =
+            (app.is_searching() || app.kill_prompt.is_some()) && is_typeable_filter_key(key);
+        if !claimed_by_input {
             app.should_quit = true;
             return;
         }
+    }
+
+    if app.kill_prompt.is_some() {
+        handle_kill_prompt_key(app, key);
+        return;
+    }
+
+    // Works in every mode; plain `x` is filter text outside vim NORMAL mode.
+    if key.code == KeyCode::Char('x') && key.modifiers == KeyModifiers::CONTROL {
+        app.request_kill();
+        return;
     }
 
     if app.is_searching() {
@@ -77,6 +92,19 @@ pub fn handle_key_with_toggle(
     }
 
     handle_default_key(app, key, columns);
+}
+
+/// Only `y` confirms. Enter is deliberately ignored: it means "switch"
+/// everywhere else, so it's too easy to hit by reflex.
+fn handle_kill_prompt_key(app: &mut App, key: KeyEvent) {
+    match (key.code, key.modifiers) {
+        (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => app.confirm_kill(),
+        (KeyCode::Esc, _)
+        | (KeyCode::Char('n' | 'N' | 'q'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+            app.cancel_kill();
+        }
+        _ => {}
+    }
 }
 
 /// Default mode: typing any character immediately fuzzy-filters the list.
@@ -104,6 +132,7 @@ fn handle_vim_normal_key(app: &mut App, key: KeyEvent, columns: usize) {
         (KeyCode::Esc, _) | (KeyCode::Char('q'), KeyModifiers::NONE) => app.should_quit = true,
         (KeyCode::Enter, _) => app.should_switch = true,
         (KeyCode::Char('/'), KeyModifiers::NONE) => app.start_search(),
+        (KeyCode::Char('x'), KeyModifiers::NONE) => app.request_kill(),
         (KeyCode::Left, _) | (KeyCode::Char('h'), KeyModifiers::NONE) => move_left(app, columns),
         (KeyCode::Right, _) | (KeyCode::Char('l'), KeyModifiers::NONE) => move_right(app, columns),
         (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => app.move_up(columns),
@@ -120,6 +149,10 @@ pub fn handle_mouse(
     forced_columns: Option<usize>,
 ) {
     if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return;
+    }
+    // The dialog is modal: don't switch to a card behind it.
+    if app.kill_prompt.is_some() {
         return;
     }
 
@@ -593,6 +626,108 @@ mod tests {
         );
 
         assert!(app.should_quit);
+    }
+
+    fn ctrl_x() -> KeyEvent {
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn vim_x_then_y_confirms_kill() {
+        let mut app = vim_app(&["one", "two"]);
+
+        handle_key(&mut app, key(KeyCode::Char('x')), 1);
+        assert!(app.confirmed_kill.is_none());
+        assert_eq!(app.kill_prompt.as_ref().unwrap().session_name, "one");
+
+        handle_key(&mut app, key(KeyCode::Char('y')), 1);
+        assert_eq!(app.confirmed_kill.as_deref(), Some("$one"));
+    }
+
+    #[test]
+    fn plain_x_still_filters_in_default_mode() {
+        let mut app = App::new(vec![session("one"), session("two")], None);
+
+        handle_key(&mut app, key(KeyCode::Char('x')), 1);
+
+        assert!(app.kill_prompt.is_none());
+        assert_eq!(app.search_text(), Some("x"));
+    }
+
+    #[test]
+    fn ctrl_x_opens_kill_prompt_while_searching() {
+        let mut app = App::new(vec![session("one"), session("two")], None);
+        handle_key(&mut app, key(KeyCode::Char('w')), 1);
+
+        handle_key(&mut app, ctrl_x(), 1);
+
+        assert_eq!(app.kill_prompt.as_ref().unwrap().session_name, "two");
+        assert_eq!(app.search_text(), Some("w"));
+    }
+
+    #[test]
+    fn enter_neither_confirms_the_kill_nor_switches() {
+        let mut app = App::new(vec![session("one"), session("two")], None);
+        handle_key(&mut app, ctrl_x(), 1);
+
+        handle_key(&mut app, key(KeyCode::Enter), 1);
+
+        assert!(app.kill_prompt.is_some());
+        assert!(app.confirmed_kill.is_none());
+        assert!(!app.should_switch);
+    }
+
+    #[test]
+    fn esc_and_n_cancel_the_kill_without_quitting() {
+        for code in [KeyCode::Esc, KeyCode::Char('n')] {
+            let mut app = App::new(vec![session("one"), session("two")], None);
+            handle_key(&mut app, ctrl_x(), 1);
+
+            handle_key(&mut app, key(code), 1);
+
+            assert!(app.kill_prompt.is_none());
+            assert!(app.confirmed_kill.is_none());
+            assert!(!app.should_quit);
+        }
+    }
+
+    #[test]
+    fn typeable_toggle_key_answers_the_kill_prompt_instead_of_quitting() {
+        let mut app = App::new(vec![session("one"), session("two")], None);
+        let toggle = ToggleKey::from_tmux_key("y");
+        handle_key_with_toggle(&mut app, ctrl_x(), 1, toggle);
+
+        handle_key_with_toggle(&mut app, key(KeyCode::Char('y')), 1, toggle);
+
+        assert!(app.confirmed_kill.is_some());
+        assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn notice_clears_on_the_next_key() {
+        let mut app = App::new(vec![session("one")], None);
+        handle_key(&mut app, ctrl_x(), 1);
+        assert!(app.notice.is_some());
+
+        handle_key(&mut app, key(KeyCode::Down), 1);
+
+        assert!(app.notice.is_none());
+    }
+
+    #[test]
+    fn clicks_are_ignored_while_the_kill_prompt_is_open() {
+        let mut app = App::new(vec![session("one"), session("two")], None);
+        handle_key(&mut app, ctrl_x(), 2);
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        handle_mouse(&mut app, mouse, Rect::new(0, 0, 100, 20), None, Some(2));
+
+        assert!(!app.should_switch);
     }
 
     #[test]

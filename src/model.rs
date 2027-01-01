@@ -56,14 +56,33 @@ pub struct Session {
     pub agent_pane_counts: AgentPaneCounts,
 }
 
+/// An open "Kill session?" dialog. Holds its own copy of the target because
+/// the grid refreshes and re-sorts underneath it: confirming must kill the
+/// session the dialog named, not whichever card is selected by then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KillPrompt {
+    pub session_id: String,
+    pub session_name: String,
+    pub window_count: u32,
+    pub attached: bool,
+}
+
 #[derive(Debug)]
 pub struct App {
     pub sessions: Vec<Session>,
     pub selected_index: usize,
     pub current_session_name: Option<String>,
+    /// Unlike the name, this survives the session being renamed while the
+    /// picker is open.
+    pub current_session_id: Option<String>,
     pub should_quit: bool,
     pub should_switch: bool,
     pub error: Option<String>,
+    /// One-line message shown in the footer until the next key press.
+    pub notice: Option<String>,
+    pub kill_prompt: Option<KillPrompt>,
+    /// Id of a session whose kill was confirmed, for the event loop to act on.
+    pub confirmed_kill: Option<String>,
     /// When true, the picker uses modal vim navigation (hjkl to move, `/` to search).
     pub vim_keys: bool,
     search_query: Option<String>,
@@ -87,9 +106,13 @@ impl App {
             sessions,
             selected_index,
             current_session_name,
+            current_session_id: None,
             should_quit: false,
             should_switch: false,
             error: None,
+            notice: None,
+            kill_prompt: None,
+            confirmed_kill: None,
             vim_keys: false,
             search_query: None,
             editing_search: false,
@@ -200,9 +223,75 @@ impl App {
         self.search_query.as_deref()
     }
 
+    /// Opens the kill dialog for the selected session, or explains in the
+    /// footer why that session can't be killed.
+    pub fn request_kill(&mut self) {
+        // An error replaces the grid, so there is no visible selection to kill.
+        if self.error.is_some() {
+            return;
+        }
+        let Some(session) = self.selected_session() else {
+            return;
+        };
+        let prompt = KillPrompt {
+            session_id: session.id.clone(),
+            session_name: session.name.clone(),
+            window_count: session.window_count,
+            attached: session.attached,
+        };
+
+        match self.kill_blocker(&prompt.session_id) {
+            Some(reason) => self.notice = Some(reason.to_string()),
+            None => self.kill_prompt = Some(prompt),
+        }
+    }
+
+    pub fn confirm_kill(&mut self) {
+        let Some(prompt) = self.kill_prompt.take() else {
+            return;
+        };
+        // Checked again because other sessions may have closed since the
+        // dialog opened, leaving this one as the last.
+        match self.kill_blocker(&prompt.session_id) {
+            Some(reason) => self.notice = Some(reason.to_string()),
+            None => self.confirmed_kill = Some(prompt.session_id),
+        }
+    }
+
+    pub fn cancel_kill(&mut self) {
+        self.kill_prompt = None;
+    }
+
+    /// Why a session must not be killed, if it mustn't. Counts every session
+    /// rather than just those matching the filter: killing the last one shuts
+    /// down the tmux server.
+    fn kill_blocker(&self, session_id: &str) -> Option<&'static str> {
+        if self.sessions.len() <= 1 {
+            return Some("Can't kill the only session");
+        }
+
+        let is_current = match self.current_session_id.as_deref() {
+            Some(current) => current == session_id,
+            None => self.sessions.iter().any(|session| {
+                session.id == session_id
+                    && self.current_session_name.as_deref() == Some(session.name.as_str())
+            }),
+        };
+        is_current.then_some("Can't kill the current session")
+    }
+
     pub fn replace_sessions(&mut self, sessions: Vec<Session>) {
         let selected_name = self.selected_session().map(|session| session.name.clone());
         self.sessions = sessions;
+
+        if let Some(prompt) = &self.kill_prompt
+            && !self
+                .sessions
+                .iter()
+                .any(|session| session.id == prompt.session_id)
+        {
+            self.kill_prompt = None;
+        }
 
         if self.visible_session_count() == 0 {
             self.selected_index = 0;
@@ -656,6 +745,92 @@ mod tests {
 
         assert!(!app.is_searching());
         assert_eq!(app.visible_session_count(), 2);
+    }
+
+    #[test]
+    fn kill_targets_the_prompted_session_after_a_refresh_reorders_the_grid() {
+        let mut app = App::new(vec![session("one"), session("two"), session("three")], None);
+        app.selected_index = 1;
+        app.request_kill();
+
+        app.replace_sessions(vec![session("three"), session("one"), session("two")]);
+        app.selected_index = 0;
+        app.confirm_kill();
+
+        assert_eq!(app.confirmed_kill.as_deref(), Some("$two"));
+        assert!(app.kill_prompt.is_none());
+    }
+
+    #[test]
+    fn current_session_cannot_be_killed_even_after_a_rename() {
+        let mut app = App::new(
+            vec![session("one"), session("two")],
+            Some("old-name".to_string()),
+        );
+        app.current_session_id = Some("$one".to_string());
+
+        app.request_kill();
+
+        assert!(app.kill_prompt.is_none());
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("Can't kill the current session")
+        );
+    }
+
+    #[test]
+    fn current_session_is_matched_by_name_without_an_id() {
+        let mut app = App::new(
+            vec![session("one"), session("two")],
+            Some("two".to_string()),
+        );
+
+        app.request_kill();
+
+        assert!(app.kill_prompt.is_none());
+    }
+
+    #[test]
+    fn only_session_cannot_be_killed() {
+        let mut app = App::new(vec![session("one")], None);
+
+        app.request_kill();
+
+        assert!(app.kill_prompt.is_none());
+        assert_eq!(app.notice.as_deref(), Some("Can't kill the only session"));
+    }
+
+    #[test]
+    fn a_filter_matching_one_session_does_not_make_it_the_only_session() {
+        let mut app = App::new(vec![session("one"), session("two")], None);
+        app.start_search();
+        app.push_search_char('w');
+
+        app.request_kill();
+
+        assert_eq!(app.kill_prompt.unwrap().session_name, "two");
+    }
+
+    #[test]
+    fn confirming_is_refused_if_the_session_became_the_only_one() {
+        let mut app = App::new(vec![session("one"), session("two")], None);
+        app.request_kill();
+
+        app.replace_sessions(vec![session("one")]);
+        app.confirm_kill();
+
+        assert!(app.confirmed_kill.is_none());
+        assert_eq!(app.notice.as_deref(), Some("Can't kill the only session"));
+    }
+
+    #[test]
+    fn kill_prompt_closes_when_its_session_disappears() {
+        let mut app = App::new(vec![session("one"), session("two"), session("three")], None);
+        app.request_kill();
+
+        app.replace_sessions(vec![session("two"), session("three")]);
+
+        assert!(app.kill_prompt.is_none());
     }
 
     #[test]

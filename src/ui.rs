@@ -3,10 +3,10 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
 };
 
-use crate::model::{AgentStatus, App, Session};
+use crate::model::{AgentStatus, App, KillPrompt, Session};
 
 pub const MIN_CARD_WIDTH: u16 = 32;
 pub const MIN_CARD_HEIGHT: u16 = 10;
@@ -180,12 +180,70 @@ pub fn render(
         );
     }
 
-    let footer = Paragraph::new(footer_hint_line(
-        app.search_text(),
-        app.vim_keys,
-        app.is_searching(),
-    ));
-    frame.render_widget(footer, chunks[1]);
+    let footer = match &app.notice {
+        Some(notice) => Line::from(Span::styled(
+            notice.clone(),
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )),
+        None => footer_hint_line(app.search_text(), app.vim_keys, app.is_searching()),
+    };
+    frame.render_widget(Paragraph::new(footer), chunks[1]);
+
+    if let Some(prompt) = &app.kill_prompt {
+        render_kill_prompt(frame, prompt, area);
+    }
+}
+
+fn render_kill_prompt(frame: &mut Frame<'_>, prompt: &KillPrompt, area: Rect) {
+    let windows = match prompt.window_count {
+        1 => " · 1 window".to_string(),
+        count => format!(" · {count} windows"),
+    };
+    // Borders plus one column of padding each side. The name gives way first
+    // so the window count always stays visible.
+    let max_text_width = area.width.saturating_sub(4) as usize;
+    let name = truncate(
+        &prompt.session_name,
+        max_text_width.saturating_sub(windows.chars().count()),
+    );
+
+    let mut lines = vec![Line::from(vec![
+        Span::styled(name, Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw(windows),
+    ])];
+    if prompt.attached {
+        lines.push(Line::from(Span::styled(
+            "Attached in another client",
+            Style::default().fg(Color::Yellow),
+        )));
+    }
+    lines.push(Line::from(vec![
+        hint_key("y"),
+        hint_text(" kill · "),
+        hint_key("n/Esc"),
+        hint_text(" cancel"),
+    ]));
+
+    let text_width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let width = text_width.saturating_add(4).max(24).min(area.width);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let dialog = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+
+    let block = Block::default()
+        .title(Span::styled(
+            " Kill session? ",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Red))
+        .padding(Padding::horizontal(1));
+    frame.render_widget(Clear, dialog);
+    frame.render_widget(Paragraph::new(lines).block(block), dialog);
 }
 
 pub fn render_grid(
@@ -363,6 +421,8 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" to edit · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
+            hint_key("x"),
+            hint_text(" to kill · "),
             hint_key("Esc"),
             hint_text(" to clear · "),
             hint_key("q"),
@@ -376,6 +436,8 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" to search · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
+            hint_key("x"),
+            hint_text(" to kill · "),
             hint_key("q/Esc"),
             hint_text(" to quit"),
         ]),
@@ -397,6 +459,8 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" to move · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
+            hint_key("Ctrl-X"),
+            hint_text(" to kill · "),
             hint_key("Esc/Ctrl-C"),
             hint_text(" to quit"),
         ]),
@@ -975,6 +1039,54 @@ mod tests {
         }
     }
 
+    fn rendered_text(app: &App, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, app, CardColors::default(), None, None))
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn kill_prompt_names_the_session_and_warns_when_attached_elsewhere() {
+        let mut target = test_session("api-server");
+        target.attached = true;
+        target.window_count = 3;
+        let mut app = App::new(vec![target, test_session("blog")], None);
+        app.request_kill();
+
+        let text = rendered_text(&app, 80, 24);
+
+        assert!(text.contains("Kill session?"));
+        assert!(text.contains("api-server · 3 windows"));
+        assert!(text.contains("Attached in another client"));
+    }
+
+    #[test]
+    fn kill_prompt_fits_the_smallest_supported_terminal() {
+        let mut target = test_session("a-session-name-wider-than-the-terminal");
+        target.attached = true;
+        let mut app = App::new(vec![target, test_session("blog")], None);
+        app.request_kill();
+
+        let text = rendered_text(&app, 20, 6);
+
+        assert!(text.contains("· 1 window"));
+        assert!(text.contains("y kill"));
+    }
+
+    #[test]
+    fn notice_replaces_the_footer_hints() {
+        let mut app = App::new(vec![test_session("one")], None);
+        app.request_kill();
+
+        let text = rendered_text(&app, 80, 24);
+
+        assert!(text.contains("Can't kill the only session"));
+        assert!(!text.contains("type to filter"));
+    }
+
     #[test]
     fn footer_highlights_shortcuts_only() {
         let line = footer_hint_line(None, false, false);
@@ -989,7 +1101,10 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
 
-        assert_eq!(shortcut_text, vec!["↑/↓/←/→", "Enter", "Esc/Ctrl-C"]);
+        assert_eq!(
+            shortcut_text,
+            vec!["↑/↓/←/→", "Enter", "Ctrl-X", "Esc/Ctrl-C"]
+        );
         assert!(
             shortcut_spans
                 .iter()
@@ -1030,7 +1145,7 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
 
-        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "q/Esc"]);
+        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "x", "q/Esc"]);
     }
 
     #[test]
@@ -1059,7 +1174,7 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
 
-        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "Esc", "q"]);
+        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "x", "Esc", "q"]);
         assert_eq!(line.spans[0].content, "Filter: api");
     }
 
