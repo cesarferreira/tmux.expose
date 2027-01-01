@@ -51,7 +51,8 @@ struct Cli {
     #[arg(long, value_name = "COLOR", value_parser = parse_color)]
     working_color: Option<Color>,
 
-    /// Use modal vim navigation: hjkl to move, `/` to search, q/Esc to quit.
+    /// Use modal vim navigation: hjkl to move, `/` to search, r to rename,
+    /// x to kill, q/Esc to quit.
     #[arg(long)]
     vim: bool,
 
@@ -223,6 +224,7 @@ fn main() -> Result<()> {
         }
     };
     app.vim_keys = cli.vim;
+    app.current_session_id = current_session_id.clone();
 
     let mut colors = ui::CardColors::default();
     if let Some(color) = cli.selected_color {
@@ -283,7 +285,23 @@ fn main() -> Result<()> {
             }
         }
 
-        if event::poll(Duration::from_millis(50))? {
+        let mut refresh_now = false;
+        if let Some(session_id) = app.confirmed_kill.take() {
+            if let Err(error) = kill_unless_only_session(&session_id) {
+                app.notice = Some(error.to_string());
+            }
+            refresh_now = true;
+        }
+        if let Some(rename) = app.confirmed_rename.take() {
+            if let Err(error) = tmux::rename_session(&rename.session_id, &rename.input) {
+                // Most likely a duplicate name: reopen the dialog to fix it.
+                app.notice = Some(error.to_string());
+                app.rename_prompt = Some(rename);
+            }
+            refresh_now = true;
+        }
+
+        if !refresh_now && event::poll(Duration::from_millis(50))? {
             match event::read()? {
                 Event::Key(key)
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
@@ -311,9 +329,10 @@ fn main() -> Result<()> {
             }
         }
 
-        if last_refresh.elapsed() >= refresh_interval {
+        if refresh_now || last_refresh.elapsed() >= refresh_interval {
             match tmux::list_sessions_skipping_preview_for(current_session_id.as_deref()) {
                 Ok(mut sessions) => {
+                    app.sync_current_session_name(&sessions);
                     if agent_sort {
                         model::sort_sessions_by_agent_status_with_current(
                             &mut sessions,
@@ -335,6 +354,16 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Asks tmux for the session count right before killing: the picker's own list
+/// can be a refresh interval out of date, and killing the last session would
+/// take the whole server down.
+fn kill_unless_only_session(session_id: &str) -> Result<()> {
+    if tmux::list_sessions_without_previews()?.len() <= 1 {
+        bail!("Can't kill the only session");
+    }
+    tmux::kill_session(session_id)
 }
 
 fn current_columns(

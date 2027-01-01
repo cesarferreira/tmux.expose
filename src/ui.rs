@@ -3,10 +3,10 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
 };
 
-use crate::model::{AgentStatus, App, Session};
+use crate::model::{AgentStatus, App, KillPrompt, RenamePrompt, Session};
 
 pub const MIN_CARD_WIDTH: u16 = 32;
 pub const MIN_CARD_HEIGHT: u16 = 10;
@@ -180,12 +180,118 @@ pub fn render(
         );
     }
 
-    let footer = Paragraph::new(footer_hint_line(
-        app.search_text(),
-        app.vim_keys,
-        app.is_searching(),
-    ));
-    frame.render_widget(footer, chunks[1]);
+    let footer = match &app.notice {
+        Some(notice) => Line::from(Span::styled(
+            notice.clone(),
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )),
+        None => footer_hint_line(app.search_text(), app.vim_keys, app.is_searching()),
+    };
+    frame.render_widget(Paragraph::new(footer), chunks[1]);
+
+    if let Some(prompt) = &app.kill_prompt {
+        render_kill_prompt(frame, prompt, area);
+    }
+    if let Some(prompt) = &app.rename_prompt {
+        render_rename_prompt(frame, prompt, colors, area);
+    }
+}
+
+fn render_kill_prompt(frame: &mut Frame<'_>, prompt: &KillPrompt, area: Rect) {
+    let windows = match prompt.window_count {
+        1 => " · 1 window".to_string(),
+        count => format!(" · {count} windows"),
+    };
+    // Borders plus one column of padding each side. The name gives way first
+    // so the window count always stays visible.
+    let max_text_width = area.width.saturating_sub(4) as usize;
+    let name = truncate(
+        &prompt.session_name,
+        max_text_width.saturating_sub(windows.chars().count()),
+    );
+
+    let mut lines = vec![Line::from(vec![
+        Span::styled(name, Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw(windows),
+    ])];
+    if prompt.attached {
+        lines.push(Line::from(Span::styled(
+            "Attached in another client",
+            Style::default().fg(Color::Yellow),
+        )));
+    }
+    lines.push(Line::from(vec![
+        hint_key("y"),
+        hint_text(" kill · "),
+        hint_key("n/Esc"),
+        hint_text(" cancel"),
+    ]));
+
+    render_dialog(frame, " Kill session? ", Color::Red, lines, area);
+}
+
+fn render_rename_prompt(
+    frame: &mut Frame<'_>,
+    prompt: &RenamePrompt,
+    colors: CardColors,
+    area: Rect,
+) {
+    // Borders, padding, and one column for the cursor. A longer name scrolls
+    // so the end being typed stays visible.
+    let max_input_width = area.width.saturating_sub(5) as usize;
+    let mut input = prompt.input.as_str();
+    while Span::raw(input).width() > max_input_width {
+        let mut chars = input.chars();
+        chars.next();
+        input = chars.as_str();
+    }
+
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(input, Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)),
+        ]),
+        Line::from(vec![
+            hint_key("Enter"),
+            hint_text(" rename · "),
+            hint_key("Ctrl-U"),
+            hint_text(" clear · "),
+            hint_key("Esc"),
+            hint_text(" cancel"),
+        ]),
+    ];
+    let title = format!(" Rename {} ", prompt.current_name);
+    render_dialog(frame, &title, colors.selected, lines, area);
+}
+
+/// Draws a bordered box centered over whatever is already on screen.
+fn render_dialog(
+    frame: &mut Frame<'_>,
+    title: &str,
+    color: Color,
+    lines: Vec<Line<'_>>,
+    area: Rect,
+) {
+    let text_width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let width = text_width.saturating_add(4).max(24).min(area.width);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let dialog = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+
+    let block = Block::default()
+        .title(Span::styled(
+            truncate(title, width.saturating_sub(2) as usize),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(color))
+        .padding(Padding::horizontal(1));
+    frame.render_widget(Clear, dialog);
+    frame.render_widget(Paragraph::new(lines).block(block), dialog);
 }
 
 pub fn render_grid(
@@ -363,6 +469,10 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" to edit · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
+            hint_key("r"),
+            hint_text(" to rename · "),
+            hint_key("x"),
+            hint_text(" to kill · "),
             hint_key("Esc"),
             hint_text(" to clear · "),
             hint_key("q"),
@@ -376,6 +486,10 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" to search · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
+            hint_key("r"),
+            hint_text(" to rename · "),
+            hint_key("x"),
+            hint_text(" to kill · "),
             hint_key("q/Esc"),
             hint_text(" to quit"),
         ]),
@@ -397,6 +511,10 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" to move · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
+            hint_key("Ctrl-R"),
+            hint_text(" to rename · "),
+            hint_key("Ctrl-X"),
+            hint_text(" to kill · "),
             hint_key("Esc/Ctrl-C"),
             hint_text(" to quit"),
         ]),
@@ -535,8 +653,13 @@ fn truncate(value: &str, max_width: usize) -> String {
     }
 
     let mut output = String::new();
-    for ch in value.chars().take(max_width) {
+    for ch in value.chars() {
         output.push(ch);
+        // Terminal columns, not characters: CJK and emoji take two.
+        if Span::raw(output.as_str()).width() > max_width {
+            output.pop();
+            break;
+        }
     }
     output
 }
@@ -975,6 +1098,88 @@ mod tests {
         }
     }
 
+    fn rendered_text(app: &App, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, app, CardColors::default(), None, None))
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn kill_prompt_names_the_session_and_warns_when_attached_elsewhere() {
+        let mut target = test_session("api-server");
+        target.attached = true;
+        target.window_count = 3;
+        let mut app = App::new(vec![target, test_session("blog")], None);
+        app.request_kill();
+
+        let text = rendered_text(&app, 80, 24);
+
+        assert!(text.contains("Kill session?"));
+        assert!(text.contains("api-server · 3 windows"));
+        assert!(text.contains("Attached in another client"));
+    }
+
+    #[test]
+    fn kill_prompt_fits_the_smallest_supported_terminal() {
+        let mut target = test_session("a-session-name-wider-than-the-terminal");
+        target.attached = true;
+        let mut app = App::new(vec![target, test_session("blog")], None);
+        app.request_kill();
+
+        let text = rendered_text(&app, 20, 6);
+
+        assert!(text.contains("· 1 window"));
+        assert!(text.contains("y kill"));
+    }
+
+    #[test]
+    fn rename_prompt_shows_the_end_of_a_name_too_long_to_fit() {
+        let mut app = App::new(vec![test_session("one")], None);
+        app.request_rename();
+        app.rename_prompt.as_mut().unwrap().input = format!("{}-the-end", "x".repeat(60));
+
+        let text = rendered_text(&app, 40, 12);
+
+        assert!(text.contains("Rename one"));
+        assert!(text.contains("-the-end"));
+    }
+
+    #[test]
+    fn rename_prompt_keeps_the_end_of_a_double_width_name_visible() {
+        let mut app = App::new(vec![test_session("one")], None);
+        app.request_rename();
+        app.rename_prompt.as_mut().unwrap().input = format!("{}-the-end", "界".repeat(25));
+
+        let text = rendered_text(&app, 40, 12);
+
+        assert!(text.contains("-the-end"));
+    }
+
+    #[test]
+    fn kill_prompt_keeps_the_window_count_beside_a_double_width_name() {
+        let mut app = App::new(
+            vec![test_session(&"界".repeat(40)), test_session("blog")],
+            None,
+        );
+        app.request_kill();
+
+        assert!(rendered_text(&app, 40, 12).contains("· 1 window"));
+    }
+
+    #[test]
+    fn notice_replaces_the_footer_hints() {
+        let mut app = App::new(vec![test_session("one")], None);
+        app.request_kill();
+
+        let text = rendered_text(&app, 80, 24);
+
+        assert!(text.contains("Can't kill the only session"));
+        assert!(!text.contains("type to filter"));
+    }
+
     #[test]
     fn footer_highlights_shortcuts_only() {
         let line = footer_hint_line(None, false, false);
@@ -989,7 +1194,10 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
 
-        assert_eq!(shortcut_text, vec!["↑/↓/←/→", "Enter", "Esc/Ctrl-C"]);
+        assert_eq!(
+            shortcut_text,
+            vec!["↑/↓/←/→", "Enter", "Ctrl-R", "Ctrl-X", "Esc/Ctrl-C"]
+        );
         assert!(
             shortcut_spans
                 .iter()
@@ -1030,7 +1238,7 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
 
-        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "q/Esc"]);
+        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "r", "x", "q/Esc"]);
     }
 
     #[test]
@@ -1059,7 +1267,10 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
 
-        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "Esc", "q"]);
+        assert_eq!(
+            shortcut_text,
+            vec!["hjkl", "/", "Enter", "r", "x", "Esc", "q"]
+        );
         assert_eq!(line.spans[0].content, "Filter: api");
     }
 
