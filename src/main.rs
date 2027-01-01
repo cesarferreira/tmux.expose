@@ -291,6 +291,14 @@ fn main() -> Result<()> {
             }
             refresh_now = true;
         }
+        if let Some(rename) = app.confirmed_rename.take() {
+            if let Err(error) = tmux::rename_session(&rename.session_id, &rename.input) {
+                // Most likely a duplicate name: reopen the dialog to fix it.
+                app.notice = Some(error.to_string());
+                app.rename_prompt = Some(rename);
+            }
+            refresh_now = true;
+        }
 
         if !refresh_now && event::poll(Duration::from_millis(50))? {
             match event::read()? {
@@ -323,6 +331,7 @@ fn main() -> Result<()> {
         if refresh_now || last_refresh.elapsed() >= refresh_interval {
             match tmux::list_sessions_skipping_preview_for(current_session_id.as_deref()) {
                 Ok(mut sessions) => {
+                    app.sync_current_session_name(&sessions);
                     if agent_sort {
                         model::sort_sessions_by_agent_status_with_current(
                             &mut sessions,

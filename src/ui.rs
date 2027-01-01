@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
 };
 
-use crate::model::{AgentStatus, App, KillPrompt, Session};
+use crate::model::{AgentStatus, App, KillPrompt, RenamePrompt, Session};
 
 pub const MIN_CARD_WIDTH: u16 = 32;
 pub const MIN_CARD_HEIGHT: u16 = 10;
@@ -192,6 +192,9 @@ pub fn render(
     if let Some(prompt) = &app.kill_prompt {
         render_kill_prompt(frame, prompt, area);
     }
+    if let Some(prompt) = &app.rename_prompt {
+        render_rename_prompt(frame, prompt, colors, area);
+    }
 }
 
 fn render_kill_prompt(frame: &mut Frame<'_>, prompt: &KillPrompt, area: Rect) {
@@ -224,6 +227,47 @@ fn render_kill_prompt(frame: &mut Frame<'_>, prompt: &KillPrompt, area: Rect) {
         hint_text(" cancel"),
     ]));
 
+    render_dialog(frame, " Kill session? ", Color::Red, lines, area);
+}
+
+fn render_rename_prompt(
+    frame: &mut Frame<'_>,
+    prompt: &RenamePrompt,
+    colors: CardColors,
+    area: Rect,
+) {
+    // Borders, padding, and one column for the cursor. A longer name scrolls
+    // so the end being typed stays visible.
+    let max_input_width = area.width.saturating_sub(5) as usize;
+    let hidden = prompt.input.chars().count().saturating_sub(max_input_width);
+    let input: String = prompt.input.chars().skip(hidden).collect();
+
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(input, Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)),
+        ]),
+        Line::from(vec![
+            hint_key("Enter"),
+            hint_text(" rename · "),
+            hint_key("Ctrl-U"),
+            hint_text(" clear · "),
+            hint_key("Esc"),
+            hint_text(" cancel"),
+        ]),
+    ];
+    let title = format!(" Rename {} ", prompt.current_name);
+    render_dialog(frame, &title, colors.selected, lines, area);
+}
+
+/// Draws a bordered box centered over whatever is already on screen.
+fn render_dialog(
+    frame: &mut Frame<'_>,
+    title: &str,
+    color: Color,
+    lines: Vec<Line<'_>>,
+    area: Rect,
+) {
     let text_width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
     let width = text_width.saturating_add(4).max(24).min(area.width);
     let height = (lines.len() as u16 + 2).min(area.height);
@@ -236,11 +280,11 @@ fn render_kill_prompt(frame: &mut Frame<'_>, prompt: &KillPrompt, area: Rect) {
 
     let block = Block::default()
         .title(Span::styled(
-            " Kill session? ",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            truncate(title, width.saturating_sub(2) as usize),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Red))
+        .border_style(Style::default().fg(color))
         .padding(Padding::horizontal(1));
     frame.render_widget(Clear, dialog);
     frame.render_widget(Paragraph::new(lines).block(block), dialog);
@@ -421,6 +465,8 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" to edit · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
+            hint_key("r"),
+            hint_text(" to rename · "),
             hint_key("x"),
             hint_text(" to kill · "),
             hint_key("Esc"),
@@ -436,6 +482,8 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" to search · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
+            hint_key("r"),
+            hint_text(" to rename · "),
             hint_key("x"),
             hint_text(" to kill · "),
             hint_key("q/Esc"),
@@ -459,6 +507,8 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" to move · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
+            hint_key("Ctrl-R"),
+            hint_text(" to rename · "),
             hint_key("Ctrl-X"),
             hint_text(" to kill · "),
             hint_key("Esc/Ctrl-C"),
@@ -1077,6 +1127,18 @@ mod tests {
     }
 
     #[test]
+    fn rename_prompt_shows_the_end_of_a_name_too_long_to_fit() {
+        let mut app = App::new(vec![test_session("one")], None);
+        app.request_rename();
+        app.rename_prompt.as_mut().unwrap().input = format!("{}-the-end", "x".repeat(60));
+
+        let text = rendered_text(&app, 40, 12);
+
+        assert!(text.contains("Rename one"));
+        assert!(text.contains("-the-end"));
+    }
+
+    #[test]
     fn notice_replaces_the_footer_hints() {
         let mut app = App::new(vec![test_session("one")], None);
         app.request_kill();
@@ -1103,7 +1165,7 @@ mod tests {
 
         assert_eq!(
             shortcut_text,
-            vec!["↑/↓/←/→", "Enter", "Ctrl-X", "Esc/Ctrl-C"]
+            vec!["↑/↓/←/→", "Enter", "Ctrl-R", "Ctrl-X", "Esc/Ctrl-C"]
         );
         assert!(
             shortcut_spans
@@ -1145,7 +1207,7 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
 
-        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "x", "q/Esc"]);
+        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "r", "x", "q/Esc"]);
     }
 
     #[test]
@@ -1174,7 +1236,10 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect();
 
-        assert_eq!(shortcut_text, vec!["hjkl", "/", "Enter", "x", "Esc", "q"]);
+        assert_eq!(
+            shortcut_text,
+            vec!["hjkl", "/", "Enter", "r", "x", "Esc", "q"]
+        );
         assert_eq!(line.spans[0].content, "Filter: api");
     }
 

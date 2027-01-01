@@ -67,6 +67,16 @@ pub struct KillPrompt {
     pub attached: bool,
 }
 
+/// An open "Rename session" dialog. Targets by id for the same reason as
+/// [`KillPrompt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenamePrompt {
+    pub session_id: String,
+    pub current_name: String,
+    /// The new name as typed so far.
+    pub input: String,
+}
+
 #[derive(Debug)]
 pub struct App {
     pub sessions: Vec<Session>,
@@ -83,6 +93,9 @@ pub struct App {
     pub kill_prompt: Option<KillPrompt>,
     /// Id of a session whose kill was confirmed, for the event loop to act on.
     pub confirmed_kill: Option<String>,
+    pub rename_prompt: Option<RenamePrompt>,
+    /// A submitted rename, for the event loop to act on.
+    pub confirmed_rename: Option<RenamePrompt>,
     /// When true, the picker uses modal vim navigation (hjkl to move, `/` to search).
     pub vim_keys: bool,
     search_query: Option<String>,
@@ -113,6 +126,8 @@ impl App {
             notice: None,
             kill_prompt: None,
             confirmed_kill: None,
+            rename_prompt: None,
+            confirmed_rename: None,
             vim_keys: false,
             search_query: None,
             editing_search: false,
@@ -181,10 +196,7 @@ impl App {
     /// trailing whitespace first, then the word itself.
     pub fn pop_search_word(&mut self) {
         if let Some(query) = &mut self.search_query {
-            let kept = query
-                .trim_end()
-                .trim_end_matches(|ch: char| !ch.is_whitespace());
-            query.truncate(kept.len());
+            pop_word(query);
             self.selected_index = 0;
         }
     }
@@ -262,6 +274,52 @@ impl App {
         self.kill_prompt = None;
     }
 
+    /// Opens the rename dialog for the selected session, starting from its
+    /// current name.
+    pub fn request_rename(&mut self) {
+        if self.error.is_some() {
+            return;
+        }
+        self.rename_prompt = self.selected_session().map(|session| RenamePrompt {
+            session_id: session.id.clone(),
+            current_name: session.name.clone(),
+            input: session.name.clone(),
+        });
+    }
+
+    pub fn confirm_rename(&mut self) {
+        let Some(mut prompt) = self.rename_prompt.take() else {
+            return;
+        };
+        prompt.input = prompt.input.trim().to_string();
+
+        if prompt.input.is_empty() {
+            self.notice = Some("Session name can't be empty".to_string());
+            self.rename_prompt = Some(prompt);
+        } else if prompt.input != prompt.current_name {
+            self.confirmed_rename = Some(prompt);
+        }
+    }
+
+    pub fn cancel_rename(&mut self) {
+        self.rename_prompt = None;
+    }
+
+    /// Whether a modal dialog is open and should receive all input.
+    pub fn has_open_prompt(&self) -> bool {
+        self.kill_prompt.is_some() || self.rename_prompt.is_some()
+    }
+
+    /// Picks up a new name for the current session, whether it was renamed
+    /// here or elsewhere. Call before sorting a fresh session list.
+    pub fn sync_current_session_name(&mut self, sessions: &[Session]) {
+        if let Some(current_id) = self.current_session_id.as_deref()
+            && let Some(current) = sessions.iter().find(|session| session.id == current_id)
+        {
+            self.current_session_name = Some(current.name.clone());
+        }
+    }
+
     /// Why a session must not be killed, if it mustn't. Counts every session
     /// rather than just those matching the filter: killing the last one shuts
     /// down the tmux server.
@@ -281,7 +339,8 @@ impl App {
     }
 
     pub fn replace_sessions(&mut self, sessions: Vec<Session>) {
-        let selected_name = self.selected_session().map(|session| session.name.clone());
+        // By id, so the selection follows a session through a rename.
+        let selected_id = self.selected_session().map(|session| session.id.clone());
         self.sessions = sessions;
 
         if let Some(prompt) = &self.kill_prompt
@@ -292,17 +351,25 @@ impl App {
         {
             self.kill_prompt = None;
         }
+        if let Some(prompt) = &self.rename_prompt
+            && !self
+                .sessions
+                .iter()
+                .any(|session| session.id == prompt.session_id)
+        {
+            self.rename_prompt = None;
+        }
 
         if self.visible_session_count() == 0 {
             self.selected_index = 0;
             return;
         }
 
-        self.selected_index = selected_name
-            .and_then(|name| {
+        self.selected_index = selected_id
+            .and_then(|id| {
                 self.visible_sessions()
                     .into_iter()
-                    .position(|session| session.name == name)
+                    .position(|session| session.id == id)
             })
             .unwrap_or_else(|| self.selected_index.min(self.visible_session_count() - 1));
     }
@@ -436,6 +503,14 @@ pub fn next_urgent_session<'a>(
         return None;
     }
     sessions.iter().find(|session| session.id == next.id)
+}
+
+/// Removes trailing whitespace and then the word before it.
+pub(crate) fn pop_word(text: &mut String) {
+    let kept = text
+        .trim_end()
+        .trim_end_matches(|ch: char| !ch.is_whitespace());
+    text.truncate(kept.len());
 }
 
 fn fuzzy_matches(name: &str, query: &str) -> bool {
@@ -831,6 +906,64 @@ mod tests {
         app.replace_sessions(vec![session("two"), session("three")]);
 
         assert!(app.kill_prompt.is_none());
+    }
+
+    #[test]
+    fn selection_follows_a_session_through_a_rename() {
+        let mut app = App::new(vec![session("0"), session("api"), session("blog")], None);
+        let mut renamed = session("0");
+        renamed.name = "zebra".to_string();
+
+        // tmux lists sessions by name, so a rename also moves the session.
+        app.replace_sessions(vec![session("api"), session("blog"), renamed]);
+
+        assert_eq!(app.selected_session().unwrap().name, "zebra");
+    }
+
+    #[test]
+    fn current_session_name_follows_a_rename() {
+        let mut app = App::new(vec![session("0")], Some("0".to_string()));
+        app.current_session_id = Some("$0".to_string());
+        let mut renamed = session("0");
+        renamed.name = "api".to_string();
+
+        app.sync_current_session_name(&[session("other"), renamed]);
+
+        assert_eq!(app.current_session_name.as_deref(), Some("api"));
+    }
+
+    #[test]
+    fn empty_rename_keeps_the_prompt_open() {
+        let mut app = App::new(vec![session("one")], None);
+        app.request_rename();
+        app.rename_prompt.as_mut().unwrap().input = "  ".to_string();
+
+        app.confirm_rename();
+
+        assert!(app.confirmed_rename.is_none());
+        assert!(app.rename_prompt.is_some());
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn unchanged_rename_just_closes_the_prompt() {
+        let mut app = App::new(vec![session("one")], None);
+        app.request_rename();
+
+        app.confirm_rename();
+
+        assert!(app.confirmed_rename.is_none());
+        assert!(app.rename_prompt.is_none());
+    }
+
+    #[test]
+    fn rename_prompt_closes_when_its_session_disappears() {
+        let mut app = App::new(vec![session("one"), session("two")], None);
+        app.request_rename();
+
+        app.replace_sessions(vec![session("two")]);
+
+        assert!(app.rename_prompt.is_none());
     }
 
     #[test]

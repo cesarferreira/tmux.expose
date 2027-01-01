@@ -163,6 +163,21 @@ pub fn kill_session(session_target: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn rename_session(session_target: &str, new_name: &str) -> Result<()> {
+    // tmux expands formats in the new name, so a literal `#` must be doubled.
+    let escaped_name = new_name.replace('#', "##");
+    let output = Command::new("tmux")
+        .args(["rename-session", "-t", session_target, "--", &escaped_name])
+        .output()
+        .with_context(|| format!("failed to rename tmux session '{session_target}'"))?;
+
+    if !output.status.success() {
+        return Err(tmux_error("tmux rename-session failed", &output.stderr));
+    }
+
+    Ok(())
+}
+
 pub fn display_message(client: Option<&str>, message: &str) -> Result<()> {
     let mut args = vec!["display-message"];
     if let Some(client) = client {

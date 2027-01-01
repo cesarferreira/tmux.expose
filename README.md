@@ -283,6 +283,7 @@ When enabled, the picker starts in **normal** mode:
 |---|---|
 | `h` `j` `k` `l` (or arrows) | Move the selection |
 | `/` | Enter search mode |
+| `r` | Rename the selected session |
 | `x` | Kill the selected session (asks first) |
 | `Enter` | Switch to the selected session |
 | `q` / `Esc` | Quit |
@@ -378,10 +379,14 @@ tmux-expose --selected-color cyan --attached-color green --inactive-color white
 | `Backspace` | Edit search query |
 | `Ctrl-W` | Delete the previous word of the search query |
 | `Ctrl-U` | Clear the search query (keeps searching) |
+| `Ctrl-R` | Rename the selected session |
 | `Ctrl-X` | Kill the selected session (asks first) |
 | `Esc` while searching | Clear search |
 | `Enter` | Switch to selected session |
 | `Esc` / `Ctrl-C` | Quit without switching |
+
+Renaming opens a dialog with the current name filled in: edit it (`Ctrl-U` clears it), then
+press `Enter` to rename or `Esc` to cancel.
 
 Killing a session opens a confirmation dialog: `y` kills it, `n` or `Esc` cancels, and
 `Enter` does nothing. The session you're in and the only remaining session can't be
