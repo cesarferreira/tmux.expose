@@ -51,7 +51,8 @@ struct Cli {
     #[arg(long, value_name = "COLOR", value_parser = parse_color)]
     working_color: Option<Color>,
 
-    /// Use modal vim navigation: hjkl to move, `/` to search, q/Esc to quit.
+    /// Use modal vim navigation: hjkl to move, `/` to search, r to rename,
+    /// x to kill, q/Esc to quit.
     #[arg(long)]
     vim: bool,
 

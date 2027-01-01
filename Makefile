@@ -1,4 +1,4 @@
-.PHONY: all build build-release install clean test check fmt fmt-check clippy lint plugin-check publish-dry-run run help
+.PHONY: all build build-release install clean test check fmt fmt-check clippy lint plugin-check session-check publish-dry-run run help
 
 # Default target
 all: check build test
@@ -16,6 +16,7 @@ help:
 	@printf "  make fmt-check        Check formatting\n"
 	@printf "  make clippy           Run clippy with warnings denied\n"
 	@printf "  make plugin-check     Check tmux plugin entrypoint\n"
+	@printf "  make session-check    Test rename and kill on a private tmux server\n"
 	@printf "  make publish-dry-run  Verify crates.io package\n"
 	@printf "  make run ARGS=...     Run tmux-expose with arguments\n"
 
@@ -40,7 +41,7 @@ test:
 	cargo test
 
 # Run all local checks
-check: fmt-check test clippy plugin-check publish-dry-run
+check: fmt-check test clippy plugin-check session-check publish-dry-run
 
 # Format code
 fmt:
@@ -65,6 +66,10 @@ plugin-check:
 	grep -q 'width="$${width:-100%}"' tmux.expose.tmux
 	grep -q 'height="$${height:-100%}"' tmux.expose.tmux
 	grep -q 'anchor="$${anchor:-center}"' tmux.expose.tmux
+
+# Test renaming and killing sessions against a real, private tmux server
+session-check: build
+	bash tests/session_actions_test.sh
 
 # Verify crates.io package
 publish-dry-run:

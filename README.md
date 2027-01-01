@@ -32,6 +32,7 @@ Switching tmux sessions with a list works, but it gives you names instead of con
 
 - **See before switching.** Browse sessions in a responsive grid with live pane previews.
 - **Terminal-native.** A small Rust TUI that runs inside your terminal or a tmux popup.
+- **Tidy up in place.** Rename or kill the selected session without leaving the picker.
 - **Color-aware previews.** tmux ANSI colors are preserved in thumbnails.
 - **Fast keyboard flow.** Move with arrows or `hjkl`, switch with `Enter`, leave with `q` or `Esc`.
 - **TPM-ready.** Install it as a tmux plugin and launch with `Alt+e`.
@@ -295,6 +296,9 @@ typing into them; `Enter` switches straight from either mode. Press `/` again to
 fresh search, or `Esc` a second time (from normal mode, with a filter still applied) to
 clear it. Escaping an empty query cancels instead of applying an empty filter.
 
+Since `r` and `x` are text while searching, use `Ctrl-R` and `Ctrl-X` there. Both also work
+in normal mode. See [Controls](#controls) for how the rename and kill dialogs behave.
+
 > **Note:** `@tmux-expose-vim-keys` works by appending `--vim` to `@tmux-expose-command`
 > (which defaults to `tmux-expose`). If you point `@tmux-expose-command` at a custom wrapper
 > script, make sure it accepts `--vim` — or set the flag there yourself instead. The
@@ -386,7 +390,8 @@ tmux-expose --selected-color cyan --attached-color green --inactive-color white
 | `Esc` / `Ctrl-C` | Quit without switching |
 
 Renaming opens a dialog with the current name filled in: edit it (`Ctrl-U` clears it), then
-press `Enter` to rename or `Esc` to cancel.
+press `Enter` to rename or `Esc` to cancel. If the name is taken, the dialog stays open so
+you can pick another.
 
 Killing a session opens a confirmation dialog: `y` kills it, `n` or `Esc` cancels, and
 `Enter` does nothing. The session you're in and the only remaining session can't be
