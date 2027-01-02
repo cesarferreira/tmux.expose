@@ -17,7 +17,7 @@ use ratatui::style::Color;
 use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect};
 use tmux_expose::{
     input,
-    model::{self, AgentStatus, App},
+    model::{self, AgentStatus, App, LayoutMode},
     tmux, ui,
 };
 
@@ -26,6 +26,11 @@ use tmux_expose::{
 struct Cli {
     #[arg(long, default_value_t = 500, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..))]
     refresh_interval: u64,
+
+    /// `grid` shows a card per session; `list` shows session names beside a
+    /// preview of the selected one (and ignores the two grid options below).
+    #[arg(long, value_enum, default_value_t)]
+    layout: LayoutMode,
 
     #[arg(long, value_name = "COLS", value_parser = clap::value_parser!(u16).range(1..))]
     thumbnail_width: Option<u16>,
@@ -223,6 +228,7 @@ fn main() -> Result<()> {
         }
     };
     app.vim_keys = cli.vim;
+    app.layout = cli.layout;
 
     let mut colors = ui::CardColors::default();
     if let Some(color) = cli.selected_color {
@@ -288,12 +294,15 @@ fn main() -> Result<()> {
                 Event::Key(key)
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                 {
-                    let columns = current_columns(
-                        &terminal,
-                        app.visible_session_count(),
-                        cli.thumbnail_width,
-                        forced_columns,
-                    )?;
+                    let columns = match app.layout {
+                        LayoutMode::List => 1,
+                        LayoutMode::Grid => current_columns(
+                            &terminal,
+                            app.visible_session_count(),
+                            cli.thumbnail_width,
+                            forced_columns,
+                        )?,
+                    };
                     input::handle_key_with_toggle(&mut app, key, columns, toggle_key);
                 }
                 Event::Mouse(mouse) => {
@@ -443,6 +452,20 @@ mod tests {
         // `colour` prefix with a non-numeric / out-of-range suffix is still invalid.
         assert!(parse_color("colourize").is_err());
         assert!(parse_color("colour999").is_err());
+    }
+
+    #[test]
+    fn layout_defaults_to_grid() {
+        let cli = Cli::parse_from(["tmux-expose"]);
+
+        assert_eq!(cli.layout, LayoutMode::Grid);
+    }
+
+    #[test]
+    fn parses_list_layout() {
+        let cli = Cli::parse_from(["tmux-expose", "--layout", "list"]);
+
+        assert_eq!(cli.layout, LayoutMode::List);
     }
 
     #[test]

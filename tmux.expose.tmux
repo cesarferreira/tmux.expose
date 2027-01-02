@@ -18,6 +18,7 @@ working_color="$(tmux show-option -gqv @tmux-expose-working-color)"
 agent_sort="$(tmux show-option -gqv @tmux-expose-agent-sort)"
 vim_keys="$(tmux show-option -gqv @tmux-expose-vim-keys)"
 command="$(tmux show-option -gqv @tmux-expose-command)"
+layout="$(tmux show-option -gqv @tmux-expose-layout)"
 next_key="$(tmux show-option -gqv @tmux-expose-next-key)"
 next_key_table="$(tmux show-option -gqv @tmux-expose-next-key-table)"
 next_binary="$(tmux show-option -gqv @tmux-expose-binary)"
@@ -81,6 +82,16 @@ fi
 
 case "$(printf '%s' "${vim_keys}" | tr '[:upper:]' '[:lower:]')" in
   on|true|1|yes) command="${command} --vim" ;;
+esac
+
+# An unset layout adds no flag, so custom @tmux-expose-command wrappers keep working.
+case "${layout}" in
+  '') ;;
+  grid|list) command="${command} --layout ${layout}" ;;
+  *)
+    printf 'tmux.expose: invalid @tmux-expose-layout: %s\n' "${layout}" >&2
+    exit 1
+    ;;
 esac
 
 # Agent-status sorting defaults on; @tmux-expose-agent-sort off/false/0/no opts out.

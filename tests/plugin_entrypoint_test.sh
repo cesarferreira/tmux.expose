@@ -27,6 +27,7 @@ if [[ "$1" == "show-option" ]]; then
     @tmux-expose-inactive-color) printf '%s' "${TMUX_EXPOSE_TEST_INACTIVE_COLOR:-}" ;;
     @tmux-expose-vim-keys) printf '%s' "${TMUX_EXPOSE_TEST_VIM_KEYS:-}" ;;
     @tmux-expose-command) printf '%s' "${TMUX_EXPOSE_TEST_COMMAND:-}" ;;
+    @tmux-expose-layout) printf '%s' "${TMUX_EXPOSE_TEST_LAYOUT:-}" ;;
     @tmux-expose-next-key) printf '%s' "${TMUX_EXPOSE_TEST_NEXT_KEY:-}" ;;
     @tmux-expose-next-key-table) printf '%s' "${TMUX_EXPOSE_TEST_NEXT_KEY_TABLE:-}" ;;
     @tmux-expose-binary) printf '%s' "${TMUX_EXPOSE_TEST_BINARY:-}" ;;
@@ -51,6 +52,7 @@ FAKE_TMUX
     TMUX_EXPOSE_TEST_INACTIVE_COLOR="${TMUX_EXPOSE_TEST_INACTIVE_COLOR:-}" \
     TMUX_EXPOSE_TEST_VIM_KEYS="${TMUX_EXPOSE_TEST_VIM_KEYS:-}" \
     TMUX_EXPOSE_TEST_COMMAND="${TMUX_EXPOSE_TEST_COMMAND:-}" \
+    TMUX_EXPOSE_TEST_LAYOUT="${TMUX_EXPOSE_TEST_LAYOUT:-}" \
     TMUX_EXPOSE_TEST_NEXT_KEY="${TMUX_EXPOSE_TEST_NEXT_KEY:-}" \
     TMUX_EXPOSE_TEST_NEXT_KEY_TABLE="${TMUX_EXPOSE_TEST_NEXT_KEY_TABLE:-}" \
     TMUX_EXPOSE_TEST_BINARY="${TMUX_EXPOSE_TEST_BINARY:-}" \
@@ -117,6 +119,10 @@ assert_equals \
 assert_equals \
   'bind-key -T root M-e display-popup -w 100% -h 100% -e TMUX_EXPOSE_TOGGLE_KEY=M-e -E tmux-expose\ --vim ' \
   "$(TMUX_EXPOSE_TEST_VIM_KEYS=on run_plugin)"
+
+assert_equals \
+  'bind-key -T root M-e display-popup -w 100% -h 100% -e TMUX_EXPOSE_TOGGLE_KEY=M-e -E tmux-expose\ --layout\ list ' \
+  "$(TMUX_EXPOSE_TEST_LAYOUT=list run_plugin)"
 
 # An "off"/unset value must not append the flag.
 assert_equals \

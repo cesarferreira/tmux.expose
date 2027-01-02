@@ -56,6 +56,16 @@ pub struct Session {
     pub agent_pane_counts: AgentPaneCounts,
 }
 
+/// How the picker arranges sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum LayoutMode {
+    /// A grid of cards, each with its own preview.
+    #[default]
+    Grid,
+    /// Session names on the left, the selected session's preview on the right.
+    List,
+}
+
 #[derive(Debug)]
 pub struct App {
     pub sessions: Vec<Session>,
@@ -66,6 +76,7 @@ pub struct App {
     pub error: Option<String>,
     /// When true, the picker uses modal vim navigation (hjkl to move, `/` to search).
     pub vim_keys: bool,
+    pub layout: LayoutMode,
     search_query: Option<String>,
     /// True while actively typing a query. In vim mode this is distinct from
     /// `search_query` being set: Esc leaves editing (so hjkl moves again) but
@@ -91,6 +102,7 @@ impl App {
             should_switch: false,
             error: None,
             vim_keys: false,
+            layout: LayoutMode::default(),
             search_query: None,
             editing_search: false,
         }
