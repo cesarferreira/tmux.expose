@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
-use crate::model::{AgentStatus, App, LayoutMode, Session};
+use crate::model::{AgentStatus, App, LayoutMode, Session, WindowPreview};
 
 pub const MIN_CARD_WIDTH: u16 = 32;
 pub const MIN_CARD_HEIGHT: u16 = 10;
@@ -281,9 +281,14 @@ fn render_list(frame: &mut Frame<'_>, app: &App, colors: CardColors, area: Rect)
     {
         // Not drawn as selected: the list shows the selection, which leaves
         // the border free to show the session's agent status.
-        render_card(
+        let window = app
+            .window_preview
+            .as_ref()
+            .filter(|window| window.session_id == session.id && window.panes.len() > 1);
+        render_session(
             frame,
             session,
+            window,
             false,
             is_current(session),
             colors,
@@ -360,6 +365,27 @@ pub fn render_card(
     colors: CardColors,
     area: Rect,
 ) {
+    render_session(
+        frame,
+        session,
+        None,
+        selected,
+        current_attached,
+        colors,
+        area,
+    );
+}
+
+/// A session's card. Shows its active pane, or all panes of `window` if given.
+fn render_session(
+    frame: &mut Frame<'_>,
+    session: &Session,
+    window: Option<&WindowPreview>,
+    selected: bool,
+    current_attached: bool,
+    colors: CardColors,
+    area: Rect,
+) {
     let title = format!(
         " {} ",
         truncate(&session.name, area.width.saturating_sub(12) as usize)
@@ -389,14 +415,16 @@ pub fn render_card(
 
     let preview_height = area.height.saturating_sub(5) as usize;
     let mut lines = Vec::new();
-    let window = session.current_window.as_deref().unwrap_or("unknown");
+    let window_name = session.current_window.as_deref().unwrap_or("unknown");
     lines.push(Line::from(vec![Span::styled(
-        format!("{} · {} windows", window, session.window_count),
+        format!("{} · {} windows", window_name, session.window_count),
         Style::default().fg(Color::Cyan),
     )]));
     lines.push(Line::from(""));
 
-    if session.preview_error.is_some() {
+    if window.is_some() {
+        // Drawn over the card below.
+    } else if session.preview_error.is_some() {
         lines.push(Line::from(Span::styled(
             "Preview unavailable",
             Style::default().fg(Color::Red),
@@ -424,6 +452,104 @@ pub fn render_card(
         });
 
     frame.render_widget(paragraph, area);
+
+    if let Some(window) = window {
+        // Inside the border, below the two header lines.
+        let panes_area = Rect {
+            x: area.x + 1,
+            y: area.y + 3,
+            width: area.width.saturating_sub(2),
+            height: area.height.saturating_sub(4),
+        };
+        render_panes(frame, window, panes_area);
+    }
+}
+
+/// Draws a window's panes in their real arrangement, scaled to `area`. Text
+/// can't shrink, so each pane shows the bottom left of its contents.
+fn render_panes(frame: &mut Frame<'_>, window: &WindowPreview, area: Rect) {
+    if area.is_empty() || window.width == 0 || window.height == 0 {
+        return;
+    }
+
+    let scale = |value: u16, from: u16, to: u16| {
+        (u32::from(value.min(from)) * u32::from(to) / u32::from(from)) as u16
+    };
+    // One extra row and column on each side saves bounds checks below.
+    let mut borders = vec![vec![false; area.width as usize + 2]; area.height as usize + 2];
+
+    for pane in &window.panes {
+        // The cell after a pane is its separator. Counting it as part of the
+        // pane makes neighbours share an edge, so rounding never leaves gaps.
+        let right = pane.left + pane.width;
+        let bottom = pane.top + pane.height;
+        let has_right_border = right < window.width;
+        let has_bottom_border = bottom < window.height;
+        let x0 = scale(pane.left, window.width, area.width);
+        let y0 = scale(pane.top, window.height, area.height);
+        let x1 = scale(right + 1, window.width, area.width);
+        let y1 = scale(bottom + 1, window.height, area.height);
+
+        if has_right_border && x1 > x0 {
+            for y in y0..y1 {
+                borders[y as usize + 1][x1 as usize] = true;
+            }
+        }
+        if has_bottom_border && y1 > y0 {
+            for x in x0..x1 {
+                borders[y1 as usize][x as usize + 1] = true;
+            }
+        }
+
+        let text_area = Rect {
+            x: area.x + x0,
+            y: area.y + y0,
+            width: (x1 - x0).saturating_sub(u16::from(has_right_border)),
+            height: (y1 - y0).saturating_sub(u16::from(has_bottom_border)),
+        };
+        let start = pane.lines.len().saturating_sub(text_area.height as usize);
+        let lines: Vec<Line<'_>> = pane.lines[start..]
+            .iter()
+            .map(|line| ansi_to_line(&truncate_ansi(line, text_area.width as usize)))
+            .collect();
+        frame.render_widget(Paragraph::new(lines), text_area);
+    }
+
+    let style = Style::default().fg(Color::DarkGray);
+    for y in 1..=area.height as usize {
+        for x in 1..=area.width as usize {
+            if !borders[y][x] {
+                continue;
+            }
+            let symbol = border_symbol(
+                borders[y - 1][x],
+                borders[y + 1][x],
+                borders[y][x - 1],
+                borders[y][x + 1],
+            );
+            let position = (area.x + x as u16 - 1, area.y + y as u16 - 1);
+            frame.buffer_mut()[position]
+                .set_symbol(symbol)
+                .set_style(style);
+        }
+    }
+}
+
+/// The line-drawing character joining the neighbours that are also borders.
+fn border_symbol(up: bool, down: bool, left: bool, right: bool) -> &'static str {
+    match (up, down, left, right) {
+        (true, true, true, true) => "┼",
+        (true, true, true, false) => "┤",
+        (true, true, false, true) => "├",
+        (true, false, true, true) => "┴",
+        (false, true, true, true) => "┬",
+        (true, false, true, false) => "┘",
+        (true, false, false, true) => "└",
+        (false, true, true, false) => "┐",
+        (false, true, false, true) => "┌",
+        (false, false, _, _) => "─",
+        _ => "│",
+    }
 }
 
 fn card_title_style(selected: bool, current_attached: bool, colors: CardColors) -> Style {
@@ -856,6 +982,8 @@ fn ansi_color(index: u16, bright: bool) -> Color {
 mod tests {
     use ratatui::layout::Rect;
 
+    use crate::model::PanePreview;
+
     use super::*;
 
     #[test]
@@ -1162,6 +1290,59 @@ mod tests {
         assert!(text.contains("▸ two"));
         assert!(text.contains("second output"));
         assert!(!text.contains("first output"));
+    }
+
+    fn pane(left: u16, top: u16, width: u16, height: u16, text: &str) -> PanePreview {
+        PanePreview {
+            left,
+            top,
+            width,
+            height,
+            lines: vec![text.to_string()],
+        }
+    }
+
+    #[test]
+    fn list_draws_every_pane_of_a_split_window() {
+        let session = session_with_preview("one", "only the active pane");
+        let mut app = App::new(vec![session], None);
+        app.window_preview = Some(WindowPreview {
+            session_id: app.sessions[0].id.clone(),
+            width: 200,
+            height: 50,
+            panes: vec![
+                pane(0, 0, 100, 50, "left"),
+                pane(101, 0, 99, 25, "upper"),
+                pane(101, 26, 99, 24, "lower"),
+            ],
+        });
+
+        let text = rendered_list(&mut app, 100, 20);
+        for expected in ["left", "upper", "lower", "├──"] {
+            assert!(text.contains(expected), "{expected} missing from:\n{text}");
+        }
+        assert!(!text.contains("only the active pane"));
+
+        // One belonging to another session must never show.
+        app.window_preview.as_mut().unwrap().session_id = "$other".to_string();
+        assert!(rendered_list(&mut app, 100, 20).contains("only the active pane"));
+    }
+
+    #[test]
+    fn panes_survive_any_terminal_size() {
+        let mut app = App::new(vec![test_session("one")], None);
+        app.window_preview = Some(WindowPreview {
+            session_id: app.sessions[0].id.clone(),
+            width: 40,
+            height: 12,
+            panes: (0..10).map(|i| pane(i * 4, 0, 3, 12, "text")).collect(),
+        });
+
+        for width in 1..120 {
+            for height in [1, 4, 5, 6, 7, 8, 12, 60] {
+                rendered_list(&mut app, width, height);
+            }
+        }
     }
 
     #[test]

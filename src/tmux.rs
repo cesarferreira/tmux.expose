@@ -3,11 +3,12 @@ use std::process::Command;
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::model::{AgentPaneCounts, AgentStatus, Session};
+use crate::model::{AgentPaneCounts, AgentStatus, PanePreview, Session, WindowPreview};
 
 const FIELD_SEPARATOR: char = ':';
 const LEGACY_FIELD_SEPARATOR: char = '\u{1f}';
 const SESSION_FORMAT: &str = "#{session_id}:#{session_name}:#{session_attached}:#{session_windows}:#{session_created}:#{session_activity}";
+const PANE_LAYOUT_FORMAT: &str = "#{pane_id}:#{window_zoomed_flag}:#{pane_active}:#{window_width}:#{window_height}:#{pane_left}:#{pane_top}:#{pane_width}:#{pane_height}";
 const PANE_AGENT_FORMAT: &str = "#{session_id}:#{@agent_status}:#{@agent_status_since}";
 
 pub fn list_sessions() -> Result<Vec<Session>> {
@@ -108,11 +109,14 @@ pub fn current_window_name(session_target: &str) -> Result<Option<String>> {
 }
 
 pub fn capture_session_preview(session_target: &str, max_lines: usize) -> Result<Vec<String>> {
-    let target = format!("{}:", session_target);
+    capture_pane(&format!("{session_target}:"), max_lines)
+}
+
+fn capture_pane(target: &str, max_lines: usize) -> Result<Vec<String>> {
     let output = Command::new("tmux")
-        .args(["capture-pane", "-e", "-p", "-t", &target])
+        .args(["capture-pane", "-e", "-p", "-t", target])
         .output()
-        .with_context(|| format!("failed to capture pane for session '{session_target}'"))?;
+        .with_context(|| format!("failed to capture pane '{target}'"))?;
 
     if !output.status.success() {
         return Err(tmux_error("tmux capture-pane failed", &output.stderr));
@@ -122,6 +126,77 @@ pub fn capture_session_preview(session_target: &str, max_lines: usize) -> Result
         String::from_utf8_lossy(&output.stdout).as_ref(),
         max_lines,
     ))
+}
+
+/// Captures every pane of the session's active window. A zoomed window counts as
+/// just its zoomed pane, which is all that's visible.
+pub fn capture_window_preview(session_id: &str) -> Result<WindowPreview> {
+    let output = Command::new("tmux")
+        .args(["list-panes", "-t", &format!("{session_id}:"), "-F"])
+        .arg(PANE_LAYOUT_FORMAT)
+        .output()
+        .context("failed to run tmux list-panes")?;
+
+    if !output.status.success() {
+        return Err(tmux_error("tmux list-panes failed", &output.stderr));
+    }
+
+    let (mut window, pane_ids) =
+        parse_window_layout(session_id, &String::from_utf8_lossy(&output.stdout));
+    // A lone pane is already in the session's own preview.
+    if window.panes.len() > 1 {
+        for (pane, pane_id) in window.panes.iter_mut().zip(&pane_ids) {
+            // A pane can close at any moment; draw it empty until the next refresh.
+            pane.lines = capture_pane(pane_id, 200).unwrap_or_default();
+        }
+    }
+    Ok(window)
+}
+
+fn parse_window_layout(session_id: &str, output: &str) -> (WindowPreview, Vec<String>) {
+    let mut window = WindowPreview {
+        session_id: session_id.to_string(),
+        ..WindowPreview::default()
+    };
+    let mut pane_ids = Vec::new();
+
+    for line in output.lines() {
+        let Some((pane_id, numbers)) = line.split_once(FIELD_SEPARATOR) else {
+            continue;
+        };
+        let numbers: Vec<u16> = numbers
+            .split(FIELD_SEPARATOR)
+            .filter_map(|value| value.parse().ok())
+            .collect();
+        let [
+            zoomed,
+            active,
+            window_width,
+            window_height,
+            left,
+            top,
+            width,
+            height,
+        ] = numbers[..]
+        else {
+            continue;
+        };
+        if zoomed == 1 && active == 0 {
+            continue;
+        }
+
+        (window.width, window.height) = (window_width, window_height);
+        window.panes.push(PanePreview {
+            left,
+            top,
+            width,
+            height,
+            lines: Vec::new(),
+        });
+        pane_ids.push(pane_id.to_string());
+    }
+
+    (window, pane_ids)
 }
 
 pub fn switch_client(session_target: &str) -> Result<()> {
@@ -417,6 +492,27 @@ mod tests {
         let preview = trim_preview("\u{1b}[31mred\u{1b}[0m plain", 5);
 
         assert_eq!(preview, vec!["\u{1b}[31mred\u{1b}[0m plain".to_string()]);
+    }
+
+    #[test]
+    fn parses_the_panes_of_a_split_window() {
+        let (window, ids) = parse_window_layout(
+            "$1",
+            "%1:0:1:120:40:0:0:60:40\n%2:0:0:120:40:61:0:59:40\ngarbage\n",
+        );
+
+        assert_eq!(ids, ["%1", "%2"]);
+        assert_eq!((window.width, window.height), (120, 40));
+        assert_eq!((window.panes[1].left, window.panes[1].width), (61, 59));
+    }
+
+    #[test]
+    fn a_zoomed_window_is_just_its_zoomed_pane() {
+        let (window, ids) =
+            parse_window_layout("$1", "%1:1:0:120:40:0:0:60:40\n%2:1:1:120:40:0:0:120:40\n");
+
+        assert_eq!(ids, ["%2"]);
+        assert_eq!(window.panes.len(), 1);
     }
 
     #[test]

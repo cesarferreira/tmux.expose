@@ -17,7 +17,7 @@ use ratatui::style::Color;
 use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect};
 use tmux_expose::{
     input,
-    model::{self, AgentStatus, App, LayoutMode},
+    model::{self, AgentStatus, App, LayoutMode, WindowPreview},
     tmux, ui,
 };
 
@@ -260,7 +260,17 @@ fn main() -> Result<()> {
         .and_then(|key| input::ToggleKey::from_tmux_key(&key));
     let mut last_refresh = Instant::now();
 
+    // Taken before the picker draws over its own pane.
+    let window_snapshot = current_session_id
+        .as_deref()
+        .filter(|_| app.layout == LayoutMode::List)
+        .and_then(|id| tmux::capture_window_preview(id).ok());
+
     loop {
+        if app.layout == LayoutMode::List {
+            update_window_preview(&mut app, window_snapshot.as_ref());
+        }
+
         let forced_columns = cli.columns.map(usize::from);
         terminal
             .draw(|frame| ui::render(frame, &app, colors, cli.thumbnail_width, forced_columns))?;
@@ -333,6 +343,8 @@ fn main() -> Result<()> {
                         sessions,
                         current_session_id.as_deref(),
                     );
+                    // Captured again, for whichever session is selected, before drawing.
+                    app.window_preview = None;
                     app.error = None;
                 }
                 Err(error) => {
@@ -344,6 +356,33 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Captures the selected session's window when the selection has moved or a
+/// refresh has dropped the last capture.
+fn update_window_preview(app: &mut App, snapshot: Option<&WindowPreview>) {
+    let Some(session_id) = app.selected_session().map(|session| session.id.clone()) else {
+        app.window_preview = None;
+        return;
+    };
+    if app
+        .window_preview
+        .as_ref()
+        .is_some_and(|window| window.session_id == session_id)
+    {
+        return;
+    }
+
+    let window = match snapshot.filter(|window| window.session_id == session_id) {
+        Some(snapshot) => snapshot.clone(),
+        // On failure the session's own preview is shown. Recorded as empty so
+        // it's retried at the next refresh rather than on every frame.
+        None => tmux::capture_window_preview(&session_id).unwrap_or(WindowPreview {
+            session_id,
+            ..WindowPreview::default()
+        }),
+    };
+    app.window_preview = Some(window);
 }
 
 fn current_columns(

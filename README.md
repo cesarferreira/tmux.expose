@@ -102,7 +102,7 @@ tmux.expose in the bottom half of the screen.
 
 Prefer a navigation list to a grid? Set `@tmux-expose-layout 'list'` (or run
 `tmux-expose --layout list`) to show session names on the left and a large live preview of
-the selected session on the right.
+the selected session on the right. If its window is split, every pane is shown in place.
 
 <p align="center">
   <img src="assets/list-layout.png" width="880" alt="List layout: session names on the left, the selected session's preview on the right">
