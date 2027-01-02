@@ -253,6 +253,10 @@ fn main() -> Result<()> {
         .ok()
         .and_then(|key| input::ToggleKey::from_tmux_key(&key));
     let mut last_refresh = Instant::now();
+    let snapshot_session_id = snapshot_session_id(
+        env::var_os("TMUX_PANE").is_some(),
+        current_session_id.as_deref(),
+    );
 
     loop {
         let forced_columns = cli.columns.map(usize::from);
@@ -312,7 +316,7 @@ fn main() -> Result<()> {
         }
 
         if last_refresh.elapsed() >= refresh_interval {
-            match tmux::list_sessions_skipping_preview_for(current_session_id.as_deref()) {
+            match tmux::list_sessions_skipping_preview_for(snapshot_session_id) {
                 Ok(mut sessions) => {
                     if agent_sort {
                         model::sort_sessions_by_agent_status_with_current(
@@ -320,10 +324,7 @@ fn main() -> Result<()> {
                             app.current_session_name.as_deref(),
                         );
                     }
-                    app.replace_sessions_preserving_preview_for(
-                        sessions,
-                        current_session_id.as_deref(),
-                    );
+                    app.replace_sessions_preserving_preview_for(sessions, snapshot_session_id);
                     app.error = None;
                 }
                 Err(error) => {
@@ -335,6 +336,14 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// The session whose preview stays as it was at launch. Running directly in a
+/// pane, the picker would otherwise preview itself. A popup has no pane of its
+/// own (tmux leaves `TMUX_PANE` unset) and captures see what's underneath it, so
+/// there every session can be live.
+fn snapshot_session_id(runs_in_pane: bool, current_session_id: Option<&str>) -> Option<&str> {
+    current_session_id.filter(|_| runs_in_pane)
 }
 
 fn current_columns(
@@ -358,6 +367,12 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn only_a_picker_running_in_a_pane_snapshots_its_own_session() {
+        assert_eq!(snapshot_session_id(true, Some("$1")), Some("$1"));
+        assert_eq!(snapshot_session_id(false, Some("$1")), None);
+    }
 
     #[test]
     fn thumbnail_width_defaults_to_fit_screen_mode() {
