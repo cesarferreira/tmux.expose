@@ -30,7 +30,7 @@
 
 Switching tmux sessions with a list works, but it gives you names instead of context. **tmux.expose** shows every session as a live text thumbnail so you can jump to the right workspace visually.
 
-- **See before switching.** Browse sessions in a responsive grid with live pane previews.
+- **See before switching.** Browse sessions in a responsive grid, or a [list](#list-layout), with live pane previews.
 - **Terminal-native.** A small Rust TUI that runs inside your terminal or a tmux popup.
 - **Color-aware previews.** tmux ANSI colors are preserved in thumbnails.
 - **Fast keyboard flow.** Move with arrows or `hjkl`, switch with `Enter`, leave with `q` or `Esc`.
@@ -85,6 +85,7 @@ set -g @tmux-expose-selected-color 'yellow'
 set -g @tmux-expose-attached-color 'green'
 set -g @tmux-expose-inactive-color 'white'
 set -g @tmux-expose-vim-keys 'on'
+set -g @tmux-expose-layout 'list'
 set -g @tmux-expose-command 'tmux-expose --columns 2'
 
 set -g @plugin 'cesarferreira/tmux.expose'
@@ -96,6 +97,21 @@ tmux.expose in the bottom half of the screen.
 
 `@tmux-expose-style` maps to `display-popup -s`, and `@tmux-expose-border-style` maps to
 `display-popup -S`.
+
+### List layout
+
+Prefer a navigation list to a grid? Set `@tmux-expose-layout 'list'` (or run
+`tmux-expose --layout list`) to show session names on the left and a large live preview of
+the selected session on the right. If its window is split, every pane is shown in place.
+
+<p align="center">
+  <img src="assets/list-layout.png" width="880" alt="List layout: session names on the left, the selected session's preview on the right">
+</p>
+
+Up/down (or `j`/`k` with vim keys) moves through the list, and clicking a name switches to
+it. Filtering, colors, and agent status work as in the grid. `--columns` and
+`--thumbnail-width` only apply to the grid, which remains the default. On terminals
+narrower than 56 columns the preview is hidden.
 
 ### Card colors
 

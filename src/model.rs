@@ -56,6 +56,36 @@ pub struct Session {
     pub agent_pane_counts: AgentPaneCounts,
 }
 
+/// One pane of a window: its position in cells, and its visible contents.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PanePreview {
+    pub left: u16,
+    pub top: u16,
+    pub width: u16,
+    pub height: u16,
+    pub lines: Vec<String>,
+}
+
+/// Every pane of a session's active window, for the list layout's preview.
+/// Only the selected session has one, to keep refreshes cheap.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowPreview {
+    pub session_id: String,
+    pub width: u16,
+    pub height: u16,
+    pub panes: Vec<PanePreview>,
+}
+
+/// How the picker arranges sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum LayoutMode {
+    /// A grid of cards, each with its own preview.
+    #[default]
+    Grid,
+    /// Session names on the left, the selected session's preview on the right.
+    List,
+}
+
 #[derive(Debug)]
 pub struct App {
     pub sessions: Vec<Session>,
@@ -66,6 +96,8 @@ pub struct App {
     pub error: Option<String>,
     /// When true, the picker uses modal vim navigation (hjkl to move, `/` to search).
     pub vim_keys: bool,
+    pub layout: LayoutMode,
+    pub window_preview: Option<WindowPreview>,
     search_query: Option<String>,
     /// True while actively typing a query. In vim mode this is distinct from
     /// `search_query` being set: Esc leaves editing (so hjkl moves again) but
@@ -91,6 +123,8 @@ impl App {
             should_switch: false,
             error: None,
             vim_keys: false,
+            layout: LayoutMode::default(),
+            window_preview: None,
             search_query: None,
             editing_search: false,
         }

@@ -1,17 +1,21 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
-use crate::model::{AgentStatus, App, Session};
+use crate::model::{AgentStatus, App, LayoutMode, Session, WindowPreview};
 
 pub const MIN_CARD_WIDTH: u16 = 32;
 pub const MIN_CARD_HEIGHT: u16 = 10;
 const CARD_GAP: u16 = 2;
 const FOOTER_HEIGHT: u16 = 1;
+const MIN_LIST_WIDTH: u16 = 24;
+const MAX_LIST_WIDTH: u16 = 40;
+/// Below this, a preview beside the list would be too narrow to read.
+const MIN_WIDTH_FOR_LIST_PREVIEW: u16 = 56;
 
 /// Colors used to highlight session cards by state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +173,8 @@ pub fn render(
         );
     } else if app.visible_session_count() == 0 {
         render_centered_message(frame, chunks[0], "No matching sessions");
+    } else if app.layout == LayoutMode::List {
+        render_list(frame, app, colors, chunks[0]);
     } else {
         render_grid(
             frame,
@@ -184,8 +190,144 @@ pub fn render(
         app.search_text(),
         app.vim_keys,
         app.is_searching(),
+        app.layout,
     ));
     frame.render_widget(footer, chunks[1]);
+}
+
+/// Splits the list layout into the session list and, when there's room, the
+/// preview pane.
+fn list_areas(area: Rect) -> (Rect, Option<Rect>) {
+    if area.width < MIN_WIDTH_FOR_LIST_PREVIEW {
+        return (area, None);
+    }
+
+    let list_width = (area.width / 4).clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH);
+    let list = Rect {
+        width: list_width,
+        ..area
+    };
+    let preview = Rect {
+        x: area.x + list_width,
+        width: area.width - list_width,
+        ..area
+    };
+    (list, Some(preview))
+}
+
+fn list_rows_area(list: Rect) -> Rect {
+    Block::default().borders(Borders::ALL).inner(list)
+}
+
+/// Index of the first visible row. Keeps the selection centered until either
+/// end of the list is reached. Derived purely from the selection so drawing
+/// and mouse hit-testing always agree.
+fn list_scroll_offset(selected: usize, count: usize, height: usize) -> usize {
+    selected
+        .saturating_sub(height / 2)
+        .min(count.saturating_sub(height))
+}
+
+/// The visible session at a screen position in the list layout.
+pub fn list_index_at(app: &App, area: Rect, column: u16, row: u16) -> Option<usize> {
+    let rows = list_rows_area(list_areas(area).0);
+    if !rows.contains(Position::new(column, row)) {
+        return None;
+    }
+
+    let count = app.visible_session_count();
+    let offset = list_scroll_offset(app.selected_index, count, rows.height as usize);
+    let index = offset + (row - rows.y) as usize;
+    (index < count).then_some(index)
+}
+
+fn render_list(frame: &mut Frame<'_>, app: &App, colors: CardColors, area: Rect) {
+    let (list_area, preview_area) = list_areas(area);
+    let rows_area = list_rows_area(list_area);
+    let height = rows_area.height as usize;
+    let sessions = app.visible_sessions();
+    let is_current = |session: &Session| {
+        session.attached && app.current_session_name.as_deref() == Some(session.name.as_str())
+    };
+
+    let rows: Vec<Line<'_>> = sessions
+        .iter()
+        .enumerate()
+        .skip(list_scroll_offset(
+            app.selected_index,
+            sessions.len(),
+            height,
+        ))
+        .take(height)
+        .map(|(index, session)| {
+            list_row(
+                session,
+                index == app.selected_index,
+                is_current(session),
+                colors,
+                rows_area.width as usize,
+            )
+        })
+        .collect();
+
+    let block = Block::default()
+        .title(" Sessions ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray));
+    frame.render_widget(Paragraph::new(rows).block(block), list_area);
+
+    if let Some(preview_area) = preview_area
+        && let Some(session) = app.selected_session()
+    {
+        // Not drawn as selected: the list shows the selection, which leaves
+        // the border free to show the session's agent status.
+        let window = app
+            .window_preview
+            .as_ref()
+            .filter(|window| window.session_id == session.id && window.panes.len() > 1);
+        render_session(
+            frame,
+            session,
+            window,
+            false,
+            is_current(session),
+            colors,
+            preview_area,
+        );
+    }
+}
+
+fn list_row(
+    session: &Session,
+    selected: bool,
+    current_attached: bool,
+    colors: CardColors,
+    width: usize,
+) -> Line<'static> {
+    let marker = Span::styled(
+        if selected { "▸ " } else { "  " },
+        Style::default().fg(colors.selected),
+    );
+    let badge = session.agent_status.map(|status| {
+        Span::styled(
+            format!(" {} ", agent_status_icon(status)),
+            Style::default()
+                .fg(agent_status_color(status, colors))
+                .add_modifier(Modifier::BOLD),
+        )
+    });
+
+    let badge_width = badge.as_ref().map_or(0, Span::width);
+    let name_width = width.saturating_sub(marker.width() + badge_width);
+    let name = Span::styled(
+        truncate(&session.name, name_width),
+        card_title_style(selected, current_attached, colors),
+    );
+    let gap = " ".repeat(name_width.saturating_sub(name.width()));
+
+    let mut spans = vec![marker, name, Span::raw(gap)];
+    spans.extend(badge);
+    Line::from(spans)
 }
 
 pub fn render_grid(
@@ -223,6 +365,27 @@ pub fn render_card(
     colors: CardColors,
     area: Rect,
 ) {
+    render_session(
+        frame,
+        session,
+        None,
+        selected,
+        current_attached,
+        colors,
+        area,
+    );
+}
+
+/// A session's card. Shows its active pane, or all panes of `window` if given.
+fn render_session(
+    frame: &mut Frame<'_>,
+    session: &Session,
+    window: Option<&WindowPreview>,
+    selected: bool,
+    current_attached: bool,
+    colors: CardColors,
+    area: Rect,
+) {
     let title = format!(
         " {} ",
         truncate(&session.name, area.width.saturating_sub(12) as usize)
@@ -252,14 +415,16 @@ pub fn render_card(
 
     let preview_height = area.height.saturating_sub(5) as usize;
     let mut lines = Vec::new();
-    let window = session.current_window.as_deref().unwrap_or("unknown");
+    let window_name = session.current_window.as_deref().unwrap_or("unknown");
     lines.push(Line::from(vec![Span::styled(
-        format!("{} · {} windows", window, session.window_count),
+        format!("{} · {} windows", window_name, session.window_count),
         Style::default().fg(Color::Cyan),
     )]));
     lines.push(Line::from(""));
 
-    if session.preview_error.is_some() {
+    if window.is_some() {
+        // Drawn over the card below.
+    } else if session.preview_error.is_some() {
         lines.push(Line::from(Span::styled(
             "Preview unavailable",
             Style::default().fg(Color::Red),
@@ -287,6 +452,104 @@ pub fn render_card(
         });
 
     frame.render_widget(paragraph, area);
+
+    if let Some(window) = window {
+        // Inside the border, below the two header lines.
+        let panes_area = Rect {
+            x: area.x + 1,
+            y: area.y + 3,
+            width: area.width.saturating_sub(2),
+            height: area.height.saturating_sub(4),
+        };
+        render_panes(frame, window, panes_area);
+    }
+}
+
+/// Draws a window's panes in their real arrangement, scaled to `area`. Text
+/// can't shrink, so each pane shows the bottom left of its contents.
+fn render_panes(frame: &mut Frame<'_>, window: &WindowPreview, area: Rect) {
+    if area.is_empty() || window.width == 0 || window.height == 0 {
+        return;
+    }
+
+    let scale = |value: u16, from: u16, to: u16| {
+        (u32::from(value.min(from)) * u32::from(to) / u32::from(from)) as u16
+    };
+    // One extra row and column on each side saves bounds checks below.
+    let mut borders = vec![vec![false; area.width as usize + 2]; area.height as usize + 2];
+
+    for pane in &window.panes {
+        // The cell after a pane is its separator. Counting it as part of the
+        // pane makes neighbours share an edge, so rounding never leaves gaps.
+        let right = pane.left + pane.width;
+        let bottom = pane.top + pane.height;
+        let has_right_border = right < window.width;
+        let has_bottom_border = bottom < window.height;
+        let x0 = scale(pane.left, window.width, area.width);
+        let y0 = scale(pane.top, window.height, area.height);
+        let x1 = scale(right + 1, window.width, area.width);
+        let y1 = scale(bottom + 1, window.height, area.height);
+
+        if has_right_border && x1 > x0 {
+            for y in y0..y1 {
+                borders[y as usize + 1][x1 as usize] = true;
+            }
+        }
+        if has_bottom_border && y1 > y0 {
+            for x in x0..x1 {
+                borders[y1 as usize][x as usize + 1] = true;
+            }
+        }
+
+        let text_area = Rect {
+            x: area.x + x0,
+            y: area.y + y0,
+            width: (x1 - x0).saturating_sub(u16::from(has_right_border)),
+            height: (y1 - y0).saturating_sub(u16::from(has_bottom_border)),
+        };
+        let start = pane.lines.len().saturating_sub(text_area.height as usize);
+        let lines: Vec<Line<'_>> = pane.lines[start..]
+            .iter()
+            .map(|line| ansi_to_line(&truncate_ansi(line, text_area.width as usize)))
+            .collect();
+        frame.render_widget(Paragraph::new(lines), text_area);
+    }
+
+    let style = Style::default().fg(Color::DarkGray);
+    for y in 1..=area.height as usize {
+        for x in 1..=area.width as usize {
+            if !borders[y][x] {
+                continue;
+            }
+            let symbol = border_symbol(
+                borders[y - 1][x],
+                borders[y + 1][x],
+                borders[y][x - 1],
+                borders[y][x + 1],
+            );
+            let position = (area.x + x as u16 - 1, area.y + y as u16 - 1);
+            frame.buffer_mut()[position]
+                .set_symbol(symbol)
+                .set_style(style);
+        }
+    }
+}
+
+/// The line-drawing character joining the neighbours that are also borders.
+fn border_symbol(up: bool, down: bool, left: bool, right: bool) -> &'static str {
+    match (up, down, left, right) {
+        (true, true, true, true) => "┼",
+        (true, true, true, false) => "┤",
+        (true, true, false, true) => "├",
+        (true, false, true, true) => "┴",
+        (false, true, true, true) => "┬",
+        (true, false, true, false) => "┘",
+        (true, false, false, true) => "└",
+        (false, true, true, false) => "┐",
+        (false, true, false, true) => "┌",
+        (false, false, _, _) => "─",
+        _ => "│",
+    }
 }
 
 fn card_title_style(selected: bool, current_attached: bool, colors: CardColors) -> Style {
@@ -337,7 +600,16 @@ fn session_status_span(attached: bool) -> Span<'static> {
     }
 }
 
-fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -> Line<'static> {
+fn footer_hint_line(
+    search_query: Option<&str>,
+    vim_keys: bool,
+    editing: bool,
+    layout: LayoutMode,
+) -> Line<'static> {
+    let (arrows, vim_moves) = match layout {
+        LayoutMode::Grid => ("↑/↓/←/→", "hjkl"),
+        LayoutMode::List => ("↑/↓", "j/k"),
+    };
     match (vim_keys, editing, search_query) {
         // Vim SEARCH mode: typing filters; Esc commits it as a filter and
         // drops into NORMAL mode instead of discarding it.
@@ -357,7 +629,7 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
         (true, false, Some(query)) => Line::from(vec![
             Span::styled(format!("Filter: {query}"), Style::default().fg(Color::Cyan)),
             hint_text(" · "),
-            hint_key("hjkl"),
+            hint_key(vim_moves),
             hint_text(" to move · "),
             hint_key("/"),
             hint_text(" to edit · "),
@@ -370,7 +642,7 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
         ]),
         // Vim NORMAL mode: hjkl/arrows move, `/` searches.
         (true, _, None) => Line::from(vec![
-            hint_key("hjkl"),
+            hint_key(vim_moves),
             hint_text(" to move · "),
             hint_key("/"),
             hint_text(" to search · "),
@@ -384,7 +656,7 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
             hint_text(" · type to filter · "),
             hint_key("Backspace"),
             hint_text(" to edit · "),
-            hint_key("↑/↓/←/→"),
+            hint_key(arrows),
             hint_text(" to move · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
@@ -393,7 +665,7 @@ fn footer_hint_line(search_query: Option<&str>, vim_keys: bool, editing: bool) -
         ]),
         (false, _, None) => Line::from(vec![
             hint_text("type to filter · "),
-            hint_key("↑/↓/←/→"),
+            hint_key(arrows),
             hint_text(" to move · "),
             hint_key("Enter"),
             hint_text(" to switch · "),
@@ -535,8 +807,13 @@ fn truncate(value: &str, max_width: usize) -> String {
     }
 
     let mut output = String::new();
-    for ch in value.chars().take(max_width) {
+    for ch in value.chars() {
         output.push(ch);
+        // Terminal columns, not characters: CJK and emoji take two.
+        if Span::raw(output.as_str()).width() > max_width {
+            output.pop();
+            break;
+        }
     }
     output
 }
@@ -704,6 +981,8 @@ fn ansi_color(index: u16, bright: bool) -> Color {
 #[cfg(test)]
 mod tests {
     use ratatui::layout::Rect;
+
+    use crate::model::PanePreview;
 
     use super::*;
 
@@ -975,9 +1254,154 @@ mod tests {
         }
     }
 
+    fn rendered_list(app: &mut App, width: u16, height: u16) -> String {
+        app.layout = LayoutMode::List;
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, app, CardColors::default(), None, None))
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    fn session_with_preview(name: &str, preview: &str) -> Session {
+        let mut session = test_session(name);
+        session.preview = vec![preview.to_string()];
+        session
+    }
+
+    #[test]
+    fn list_previews_only_the_selected_session_and_follows_it() {
+        let mut app = App::new(
+            vec![
+                session_with_preview("one", "first output"),
+                session_with_preview("two", "second output"),
+            ],
+            None,
+        );
+
+        let text = rendered_list(&mut app, 100, 20);
+        assert!(text.contains("▸ one"));
+        assert!(text.contains("first output"));
+        assert!(!text.contains("second output"));
+
+        app.move_down(1);
+        let text = rendered_list(&mut app, 100, 20);
+        assert!(text.contains("▸ two"));
+        assert!(text.contains("second output"));
+        assert!(!text.contains("first output"));
+    }
+
+    fn pane(left: u16, top: u16, width: u16, height: u16, text: &str) -> PanePreview {
+        PanePreview {
+            left,
+            top,
+            width,
+            height,
+            lines: vec![text.to_string()],
+        }
+    }
+
+    #[test]
+    fn list_draws_every_pane_of_a_split_window() {
+        let session = session_with_preview("one", "only the active pane");
+        let mut app = App::new(vec![session], None);
+        app.window_preview = Some(WindowPreview {
+            session_id: app.sessions[0].id.clone(),
+            width: 200,
+            height: 50,
+            panes: vec![
+                pane(0, 0, 100, 50, "left"),
+                pane(101, 0, 99, 25, "upper"),
+                pane(101, 26, 99, 24, "lower"),
+            ],
+        });
+
+        let text = rendered_list(&mut app, 100, 20);
+        for expected in ["left", "upper", "lower", "├──"] {
+            assert!(text.contains(expected), "{expected} missing from:\n{text}");
+        }
+        assert!(!text.contains("only the active pane"));
+
+        // One belonging to another session must never show.
+        app.window_preview.as_mut().unwrap().session_id = "$other".to_string();
+        assert!(rendered_list(&mut app, 100, 20).contains("only the active pane"));
+    }
+
+    #[test]
+    fn panes_survive_any_terminal_size() {
+        let mut app = App::new(vec![test_session("one")], None);
+        app.window_preview = Some(WindowPreview {
+            session_id: app.sessions[0].id.clone(),
+            width: 40,
+            height: 12,
+            panes: (0..10).map(|i| pane(i * 4, 0, 3, 12, "text")).collect(),
+        });
+
+        for width in 1..120 {
+            for height in [1, 4, 5, 6, 7, 8, 12, 60] {
+                rendered_list(&mut app, width, height);
+            }
+        }
+    }
+
+    #[test]
+    fn list_drops_the_preview_on_narrow_terminals() {
+        let mut app = App::new(vec![session_with_preview("one", "first output")], None);
+
+        let text = rendered_list(&mut app, 40, 20);
+
+        assert!(text.contains("▸ one"));
+        assert!(!text.contains("first output"));
+    }
+
+    #[test]
+    fn list_keeps_the_selection_visible_when_it_overflows() {
+        let sessions = (0..50)
+            .map(|index| test_session(&format!("session-{index}")))
+            .collect();
+        let mut app = App::new(sessions, None);
+
+        for selected in [0, 25, 49] {
+            app.selected_index = selected;
+            let text = rendered_list(&mut app, 100, 12);
+            assert!(text.contains(&format!("▸ session-{selected} ")));
+        }
+    }
+
+    #[test]
+    fn list_row_truncates_the_name_before_the_agent_badge() {
+        let mut session = test_session("a-very-long-session-name");
+        session.agent_status = Some(AgentStatus::Waiting);
+
+        let row = list_row(&session, false, false, CardColors::default(), 16);
+
+        assert_eq!(row.width(), 16);
+        assert!(row.spans.last().unwrap().content.contains('⏳'));
+    }
+
+    #[test]
+    fn list_row_keeps_the_badge_in_place_beside_a_double_width_name() {
+        let mut session = test_session(&"界".repeat(20));
+        session.agent_status = Some(AgentStatus::Waiting);
+
+        let row = list_row(&session, false, false, CardColors::default(), 16);
+
+        assert_eq!(row.width(), 16);
+    }
+
+    #[test]
+    fn list_footer_only_offers_vertical_movement() {
+        let default = footer_hint_line(None, false, false, LayoutMode::List).to_string();
+        let vim = footer_hint_line(None, true, false, LayoutMode::List).to_string();
+
+        assert!(default.contains("↑/↓ to move"));
+        assert!(vim.contains("j/k to move"));
+    }
+
     #[test]
     fn footer_highlights_shortcuts_only() {
-        let line = footer_hint_line(None, false, false);
+        let line = footer_hint_line(None, false, false, LayoutMode::Grid);
 
         let shortcut_spans: Vec<&Span<'_>> = line
             .spans
@@ -1005,7 +1429,7 @@ mod tests {
 
     #[test]
     fn search_footer_highlights_search_shortcuts() {
-        let line = footer_hint_line(Some("api"), false, true);
+        let line = footer_hint_line(Some("api"), false, true, LayoutMode::Grid);
 
         let shortcut_text: Vec<&str> = line
             .spans
@@ -1021,7 +1445,7 @@ mod tests {
 
     #[test]
     fn vim_normal_footer_highlights_vim_shortcuts() {
-        let line = footer_hint_line(None, true, false);
+        let line = footer_hint_line(None, true, false, LayoutMode::Grid);
 
         let shortcut_text: Vec<&str> = line
             .spans
@@ -1035,7 +1459,7 @@ mod tests {
 
     #[test]
     fn vim_search_footer_offers_return_to_normal() {
-        let line = footer_hint_line(Some("api"), true, true);
+        let line = footer_hint_line(Some("api"), true, true, LayoutMode::Grid);
 
         let shortcut_text: Vec<&str> = line
             .spans
@@ -1050,7 +1474,7 @@ mod tests {
 
     #[test]
     fn vim_normal_footer_with_committed_filter_offers_clear_and_edit() {
-        let line = footer_hint_line(Some("api"), true, false);
+        let line = footer_hint_line(Some("api"), true, false, LayoutMode::Grid);
 
         let shortcut_text: Vec<&str> = line
             .spans

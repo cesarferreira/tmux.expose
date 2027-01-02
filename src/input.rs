@@ -1,7 +1,10 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 
-use crate::{model::App, ui};
+use crate::{
+    model::{App, LayoutMode},
+    ui,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ToggleKey {
@@ -123,17 +126,19 @@ pub fn handle_mouse(
         return;
     }
 
-    let grid = ui::calculate_grid(
-        grid_area,
-        app.visible_session_count(),
-        min_card_width,
-        forced_columns,
-    );
-    if let Some(index) = grid
+    let clicked = match app.layout {
+        LayoutMode::List => ui::list_index_at(app, grid_area, mouse.column, mouse.row),
+        LayoutMode::Grid => ui::calculate_grid(
+            grid_area,
+            app.visible_session_count(),
+            min_card_width,
+            forced_columns,
+        )
         .cards
         .iter()
-        .position(|card| contains(*card, mouse.column, mouse.row))
-    {
+        .position(|card| contains(*card, mouse.column, mouse.row)),
+    };
+    if let Some(index) = clicked {
         app.selected_index = index;
         app.should_switch = true;
     }
@@ -593,6 +598,52 @@ mod tests {
         );
 
         assert!(app.should_quit);
+    }
+
+    fn list_click(app: &mut App, column: u16, row: u16) {
+        app.layout = LayoutMode::List;
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse(app, mouse, Rect::new(0, 0, 100, 20), None, None);
+    }
+
+    #[test]
+    fn clicking_a_list_row_switches_to_that_session() {
+        let mut app = App::new(vec![session("one"), session("two"), session("three")], None);
+
+        list_click(&mut app, 5, 2);
+
+        assert_eq!(app.selected_index, 1);
+        assert!(app.should_switch);
+    }
+
+    #[test]
+    fn clicking_list_borders_empty_rows_or_preview_does_nothing() {
+        for (column, row) in [(5, 0), (0, 2), (5, 10), (60, 2)] {
+            let mut app = App::new(vec![session("one"), session("two")], None);
+
+            list_click(&mut app, column, row);
+
+            assert!(!app.should_switch, "clicked {column},{row}");
+        }
+    }
+
+    #[test]
+    fn clicking_a_scrolled_list_selects_the_row_shown_there() {
+        let mut app = App::new(
+            (0..50).map(|index| session(&index.to_string())).collect(),
+            None,
+        );
+        app.selected_index = 49;
+
+        // 18 rows fit, so the last screen starts at session 32.
+        list_click(&mut app, 5, 1);
+
+        assert_eq!(app.selected_index, 32);
     }
 
     #[test]
